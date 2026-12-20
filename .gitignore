@@ -1,0 +1,56 @@
+
+# =========================
+# Environment & Secrets
+# =========================
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# =========================
+# Python / FastAPI Backend
+# =========================
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# =========================
+# Node / React Frontend
+# =========================
+node_modules/
+dist/
+coverage/
+
+# =========================
+# Uploaded Videos & Outputs
+# =========================
+backend/uploads/
+uploads/
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# =========================
+# AI Models
+# =========================
+*.pt
+*.onnx
+*.pth
+*.weights
+
+# =========================
+# IDE & OS
+# =========================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Backup and temporary files
+*_backup.py
+*_before_*.py
+test_*.py

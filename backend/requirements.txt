@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic-settings
+motor
+python-jose[cryptography]
+passlib[bcrypt]
+opencv-python-headless
+numpy
