@@ -1,18 +1,17 @@
 
-# PlayVision AI ⚽
-
+# PlayVision AI
 ### AI-Powered Sports Analytics & Player Tracking System
 
 **See the Game. Understand the Play.**
 
-PlayVision AI is an intelligent sports video analytics platform that uses deep learning and computer vision to analyze sports footage, detect players, track their movements, and visualize match activity.
+PlayVision AI is an intelligent sports video analytics platform that uses computer vision and deep learning to analyze sports footage. It combines YOLO-based object detection, ByteTrack tracking, and visual analytics to help users understand player movements and match activity.
 
 ---
 
 ## 📸 Application Screenshots
 
 ### Dashboard
-![Dashboard](docs/screenshots/Dashboard.png)
+![PlayVision AI Dashboard](docs/screenshots/Dashboard.png)
 
 ### Video Analysis
 ![Video Analysis](docs/screenshots/Video-Analysis.png)
@@ -20,87 +19,82 @@ PlayVision AI is an intelligent sports video analytics platform that uses deep l
 ### Player Tracking
 ![Player Tracking](docs/screenshots/Player-Tracking.png)
 
-### Player Heatmap
-![Heatmap](docs/screenshots/Heatmap.png)
+### Heatmap Analysis
+![Heatmap Analysis](docs/screenshots/Heatmap.png)
 
 ---
 
-## ✨ Features
+## 🚀 Features
 
-- Sports video upload and processing
-- Player detection using YOLO
-- Object tracking using ByteTrack
-- Player trajectory visualization
-- Player heatmap generation
-- Interactive analytics dashboard
-- REST API using FastAPI
-- MongoDB database integration
+- **Video Upload:** Upload sports videos for analysis.
+- **Object Detection:** Detect players and relevant objects using YOLO.
+- **Player Tracking:** Track detected players across video frames using ByteTrack.
+- **Player Trajectories:** Visualize recorded player movement data.
+- **Heatmap Generation:** Generate visual representations of player activity.
+- **Analytics Dashboard:** View video analysis information and results.
+- **Match History:** Access previously uploaded and processed videos.
+
+*Feature availability depends on the current implementation and analysis results.*
 
 ---
 
 ## 🛠️ Technology Stack
 
-**Frontend**
-- React.js
-- Vite
-- Tailwind CSS
-- Recharts
-- Axios
-- Lucide React
-
-**Backend**
-- Python
-- FastAPI
-- Uvicorn
-- OpenCV
-- PyTorch
-- Ultralytics YOLO
-- ByteTrack
-
-**Database**
-- MongoDB
-- Motor / PyMongo
+| Component | Technologies |
+|---|---|
+| Frontend | React, Vite, JavaScript |
+| Styling | CSS, Tailwind CSS |
+| Backend | Python, FastAPI |
+| Object Detection | YOLO |
+| Object Tracking | ByteTrack |
+| Computer Vision | OpenCV |
+| Data Processing | NumPy, Pandas |
+| Database | MongoDB Atlas |
+| API Communication | Axios |
+| Visualization | Recharts |
 
 ---
 
 ## 🏗️ System Architecture
 
+PlayVision AI follows a frontend-backend architecture.
+
 ```text
-             SPORTS VIDEO
-                   |
-                   v
-             REACT FRONTEND
-                   |
-                   v
-                FASTAPI
-                   |
-                   v
-           VIDEO PROCESSING
-                   |
-                   v
-              YOLO MODEL
-           Object Detection
-                   |
-                   v
-               BYTETRACK
-            Object Tracking
-                   |
-                   v
-            ANALYTICS ENGINE
-                   |
-          +--------+--------+
-          |        |        |
-          v        v        v
-        Player  Trajectory  Heatmap
-       Detection Tracking  Generation
-          |        |        |
-          +--------+--------+
-                   |
-                   v
-                MONGODB
-                   |
-                   v
-            ANALYTICS DASHBOARD
+                  USER
+                    |
+                    v
+            REACT + VITE
+              FRONTEND
+                    |
+                    v
+             FASTAPI SERVER
+                    |
+          +---------+---------+
+          |                   |
+          v                   v
+     VIDEO UPLOAD        MONGODB ATLAS
+          |
+          v
+     YOLO DETECTION
+          |
+          v
+    BYTETRACK TRACKING
+          |
+          v
+    PLAYER ANALYTICS
+          |
+       +--+---------+
+       |            |
+       v            v
+   TRAJECTORIES   HEATMAPS
+       |            |
+       +------+-----+
+              |
+              v
+       ANALYSIS RESULTS
+              |
+              v
+        REACT DASHBOARD
 ```
 
 ---
@@ -112,13 +106,12 @@ PlayVision-AI/
 │
 ├── backend/
 │   ├── app/
-│   │   ├── core/
-│   │   ├── services/
-│   │   │   └── analysis.py
-│   │   ├── __init__.py
-│   │   ├── database.py
 │   │   ├── main.py
-│   │   └── schemas.py
+│   │   ├── routes/
+│   │   ├── services/
+│   │   └── ...
+│   │
+│   ├── uploads/
 │   ├── .env.example
 │   ├── requirements.txt
 │   └── requirements-ai.txt
@@ -126,17 +119,12 @@ PlayVision-AI/
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx
-│   │   ├── PlayerComparison.jsx
-│   │   ├── PlayerHeatmap.jsx
-│   │   ├── TrajectoryViewer.jsx
 │   │   ├── main.jsx
-│   │   └── style.css
-│   ├── index.html
+│   │   └── ...
+│   │
+│   ├── public/
 │   ├── package.json
-│   ├── package-lock.json
-│   ├── postcss.config.js
-│   ├── tailwind.config.js
-│   └── vite.config.js
+│   └── ...
 │
 ├── docs/
 │   └── screenshots/
@@ -153,143 +141,144 @@ PlayVision-AI/
 
 ## ⚙️ Installation and Setup
 
-### Prerequisites
-
-- Python 3.10+
-- Node.js and npm
-- MongoDB
-- Git
-
-### 1. Clone Repository
+### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/pranav-chauhan9/PlayVision-AI.git
+```
 
+```bash
 cd PlayVision-AI
 ```
 
 ### 2. Backend Setup
 
-```powershell
+```bash
 cd backend
+```
 
+Create a Python virtual environment:
+
+```bash
 python -m venv .venv
+```
 
+Activate it on Windows:
+
+```powershell
 .venv\Scripts\activate
+```
 
+Install backend dependencies:
+
+```bash
 pip install -r requirements.txt
 ```
 
-### 3. Environment Configuration
+Install additional AI dependencies if required:
 
-Create your environment file:
+```bash
+pip install -r requirements-ai.txt
+```
+
+### 3. Configure Environment Variables
+
+Create your local `.env` file:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Configure your MongoDB connection string and other required environment variables in `.env`.
+Configure the required database connection and other settings in `.env`.
 
-Never upload actual credentials to GitHub.
+**Important:** Never upload your actual `.env` file, database credentials, or private API keys to GitHub.
 
-### 4. Install AI Dependencies
+### 4. Start the Backend
 
-```powershell
-pip install -r requirements-ai.txt
-```
+From the `backend` directory:
 
-Configure the YOLO model path according to your backend configuration.
-
-Model weights are not included in this repository.
-
-### 5. Start Backend
-
-```powershell
+```bash
 uvicorn app.main:app --reload
 ```
 
-Backend:
+Backend address:
 
+```text
 http://127.0.0.1:8000
+```
 
-API Documentation:
+API documentation:
 
+```text
 http://127.0.0.1:8000/docs
+```
 
-### 6. Frontend Setup
+### 5. Frontend Setup
 
-Open another terminal:
+Open a second terminal:
 
-```powershell
+```bash
 cd frontend
+```
 
+Install dependencies:
+
+```bash
 npm install
+```
 
+Start the frontend:
+
+```bash
 npm run dev
 ```
 
-Frontend:
+Open the local URL displayed in the terminal, usually:
 
+```text
 http://localhost:5173
+```
+
+---
+
+## 🎯 Supported Video Formats
+
+- MP4
+- AVI
+- MOV
+- MKV
+
+Video processing depends on the configured backend environment and available model weights.
 
 ---
 
 ## 🔬 Core Technologies
 
-### YOLO Object Detection
-Used to detect players and relevant objects in sports footage.
+### YOLO
+Used for detecting players and relevant objects in sports videos.
 
 ### ByteTrack
-Associates object detections across video frames to maintain tracking identities.
+Used to associate detections across video frames and maintain tracking identities.
 
 ### OpenCV
-Supports video processing, frame extraction, and computer vision operations.
+Used for video reading, frame processing, and computer vision operations.
 
 ### FastAPI
-Provides backend REST API services.
+Provides backend APIs for video uploads, processing, and analysis results.
 
-### React
-Powers the interactive dashboard and analytics interface.
-
----
-
-## 🚀 Development Roadmap
-
-| Feature | Status |
-|---|---|
-| React Dashboard | Implemented |
-| Video Upload | Implemented |
-| YOLO Detection | Implemented |
-| ByteTrack Integration | Implemented |
-| Player Trajectories | In Development |
-| Player Heatmaps | Implemented |
-| Player Comparison | In Development |
-| Team Formation Analysis | Planned |
-| Tactical Insights | Planned |
-
-*Statuses should be updated as implementation and testing progress.*
+### MongoDB Atlas
+Provides cloud database storage for application data.
 
 ---
 
-## 🔮 Future Enhancements
+## 🗺️ Future Improvements
 
-- Advanced player performance metrics
-- Improved ball tracking
-- Team formation recognition
-- Automated tactical insights
-- Enhanced player comparison
-- Detailed match statistics
-- Improved tracking visualization
-
----
-
-## 🎯 Project Objectives
-
-1. Apply deep learning to sports video analysis.
-2. Explore object detection and tracking.
-3. Visualize player movement using computer vision.
-4. Develop an interactive sports analytics platform.
-5. Gain practical full-stack AI development experience.
+- Advanced tactical analysis
+- Player performance comparison
+- Improved player movement analytics
+- Team formation analysis
+- Advanced match statistics
+- Enhanced real-time analytics
 
 ---
 
@@ -297,20 +286,16 @@ Powers the interactive dashboard and analytics interface.
 
 **Pranav Chauhan**
 
-B.Tech Computer Science & Engineering
+B.Tech – Computer Science and Engineering
 
 GitHub: [@pranav-chauhan9](https://github.com/pranav-chauhan9)
 
-Project: [PlayVision AI](https://github.com/pranav-chauhan9/PlayVision-AI)
+Project Repository: [PlayVision AI](https://github.com/pranav-chauhan9/PlayVision-AI)
 
 ---
 
 ## ⭐ Support
 
-If you find PlayVision AI interesting, consider giving the repository a star!
-
-Contributions, suggestions, and feedback are welcome.
-
----
+If you find this project interesting, consider giving the repository a star on GitHub!
 
 **PlayVision AI — See the Game. Understand the Play.**
