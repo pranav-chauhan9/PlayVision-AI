@@ -28,7 +28,10 @@ from app.services.analysis import (
 app = FastAPI(
     title="PlayVision AI API",
     version="0.7.0",
-    description="Sports Video Analytics API with YOLO, ByteTrack, Heatmaps and Player Trajectories"
+    description=(
+        "Sports Video Analytics API with YOLO, "
+        "ByteTrack, Heatmaps and Player Trajectories"
+    )
 )
 
 
@@ -108,7 +111,7 @@ async def upload_video(file: UploadFile = File(...)):
 
     if database.db is None:
         raise HTTPException(
-            503,
+            status_code=503,
             detail="MongoDB is not connected."
         )
 
@@ -124,7 +127,7 @@ async def upload_video(file: UploadFile = File(...)):
 
     if suffix not in allowed:
         raise HTTPException(
-            400,
+            status_code=400,
             detail="Unsupported format. Upload MP4, AVI, MOV or MKV."
         )
 
@@ -133,6 +136,12 @@ async def upload_video(file: UploadFile = File(...)):
     destination = (
         Path(settings.upload_dir) /
         f"{video_id}{suffix}"
+    )
+
+    # Ensure upload directory exists.
+    destination.parent.mkdir(
+        parents=True,
+        exist_ok=True
     )
 
     limit = settings.max_upload_mb * 1024 * 1024
@@ -153,7 +162,7 @@ async def upload_video(file: UploadFile = File(...)):
 
                 if size > limit:
                     raise HTTPException(
-                        413,
+                        status_code=413,
                         detail=(
                             f"File exceeds "
                             f"{settings.max_upload_mb} MB limit."
@@ -163,6 +172,13 @@ async def upload_video(file: UploadFile = File(...)):
                 out.write(chunk)
 
         metadata = inspect_video(str(destination))
+
+        print("\n========== VIDEO UPLOAD DEBUG ==========")
+        print("VIDEO ID:", video_id)
+        print("SAVED PATH:", destination.resolve())
+        print("FILE EXISTS:", destination.is_file())
+        print("FILE SIZE:", destination.stat().st_size)
+        print("========================================\n")
 
     except HTTPException:
 
@@ -174,7 +190,7 @@ async def upload_video(file: UploadFile = File(...)):
         destination.unlink(missing_ok=True)
 
         raise HTTPException(
-            400,
+            status_code=400,
             detail=f"Video validation failed: {exc}"
         )
 
@@ -185,7 +201,7 @@ async def upload_video(file: UploadFile = File(...)):
     record = {
         "_id": video_id,
         "filename": original_filename,
-        "path": str(destination),
+        "path": str(destination.resolve()),
         "status": "uploaded",
         "analysis_status": "not_started",
         "progress": 0,
@@ -282,6 +298,10 @@ async def run_detection(
 
     except Exception as exc:
 
+        print(
+            f"ANALYSIS ERROR for {video_id}: {exc}"
+        )
+
         await database.db.videos.update_one(
             {"_id": video_id},
             {
@@ -306,7 +326,7 @@ async def start_analysis(
 
     if database.db is None:
         raise HTTPException(
-            503,
+            status_code=503,
             detail="MongoDB is not connected."
         )
 
@@ -314,10 +334,51 @@ async def start_analysis(
         {"_id": video_id}
     )
 
+    print("\n========== VIDEO STORAGE DEBUG ==========")
+    print("VIDEO ID:", video_id)
+    print("RECORD FOUND:", record is not None)
+
     if not record:
+        print("ERROR: MongoDB video record not found.")
+        print("========================================\n")
+
         raise HTTPException(
-            404,
+            status_code=404,
             detail="Video not found."
+        )
+
+    input_path = record.get("path")
+
+    print("STORED PATH:", input_path)
+    print("CURRENT DIRECTORY:", Path.cwd())
+
+    file_exists = (
+        Path(input_path).is_file()
+        if input_path
+        else False
+    )
+
+    print("FILE EXISTS:", file_exists)
+
+    if input_path:
+        print(
+            "RESOLVED PATH:",
+            Path(input_path).resolve()
+        )
+
+    print("========================================\n")
+
+    if not input_path or not file_exists:
+
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "message": "Original video file not found.",
+                "video_id": video_id,
+                "stored_path": input_path,
+                "current_directory": str(Path.cwd()),
+                "file_exists": file_exists
+            }
         )
 
     if record.get("analysis_status") in {
@@ -325,23 +386,15 @@ async def start_analysis(
         "processing"
     }:
         raise HTTPException(
-            409,
+            status_code=409,
             detail="Analysis is already running."
-        )
-
-    input_path = record.get("path")
-
-    if not input_path or not Path(input_path).is_file():
-        raise HTTPException(
-            404,
-            detail="Original video file not found."
         )
 
     ready, message = model_status()
 
     if not ready:
         raise HTTPException(
-            503,
+            status_code=503,
             detail=message
         )
 
@@ -384,7 +437,10 @@ async def start_analysis(
         "video_id": video_id,
         "analysis_status": "queued",
         "progress": 0,
-        "message": "YOLO detection, heatmap and player trajectory generation started."
+        "message": (
+            "YOLO detection, heatmap and "
+            "player trajectory generation started."
+        )
     }
 
 
@@ -397,7 +453,7 @@ async def get_analysis_status(video_id: str):
 
     if database.db is None:
         raise HTTPException(
-            503,
+            status_code=503,
             detail="MongoDB is not connected."
         )
 
@@ -407,7 +463,7 @@ async def get_analysis_status(video_id: str):
 
     if not record:
         raise HTTPException(
-            404,
+            status_code=404,
             detail="Video not found."
         )
 
@@ -456,7 +512,7 @@ async def get_processed_video(video_id: str):
 
     if database.db is None:
         raise HTTPException(
-            503,
+            status_code=503,
             detail="MongoDB is not connected."
         )
 
@@ -466,7 +522,7 @@ async def get_processed_video(video_id: str):
 
     if not record:
         raise HTTPException(
-            404,
+            status_code=404,
             detail="Video not found."
         )
 
@@ -474,7 +530,7 @@ async def get_processed_video(video_id: str):
 
     if not output_path:
         raise HTTPException(
-            404,
+            status_code=404,
             detail="Processed video not available."
         )
 
@@ -482,7 +538,7 @@ async def get_processed_video(video_id: str):
 
     if not video_file.is_file():
         raise HTTPException(
-            404,
+            status_code=404,
             detail="Processed video file not found."
         )
 
@@ -504,7 +560,7 @@ async def get_video_heatmap(video_id: str):
 
     if database.db is None:
         raise HTTPException(
-            503,
+            status_code=503,
             detail="MongoDB is not connected."
         )
 
@@ -514,7 +570,7 @@ async def get_video_heatmap(video_id: str):
 
     if not record:
         raise HTTPException(
-            404,
+            status_code=404,
             detail="Video not found."
         )
 
@@ -522,7 +578,7 @@ async def get_video_heatmap(video_id: str):
 
     if not heatmap_path:
         raise HTTPException(
-            404,
+            status_code=404,
             detail="Heatmap not available."
         )
 
@@ -530,7 +586,7 @@ async def get_video_heatmap(video_id: str):
 
     if not heatmap_file.is_file():
         raise HTTPException(
-            404,
+            status_code=404,
             detail="Heatmap image file not found."
         )
 
@@ -552,7 +608,7 @@ async def get_player_trajectories(video_id: str):
 
     if database.db is None:
         raise HTTPException(
-            503,
+            status_code=503,
             detail="MongoDB is not connected."
         )
 
@@ -562,13 +618,13 @@ async def get_player_trajectories(video_id: str):
 
     if not record:
         raise HTTPException(
-            404,
+            status_code=404,
             detail="Video not found."
         )
 
     if record.get("analysis_status") != "completed":
         raise HTTPException(
-            409,
+            status_code=409,
             detail="Video analysis is not completed."
         )
 
@@ -578,16 +634,22 @@ async def get_player_trajectories(video_id: str):
 
     if not trajectory_path:
         raise HTTPException(
-            404,
-            detail="Trajectory data not available. Analyze this video again."
+            status_code=404,
+            detail=(
+                "Trajectory data not available. "
+                "Analyze this video again."
+            )
         )
 
     trajectory_file = Path(trajectory_path)
 
     if not trajectory_file.is_file():
         raise HTTPException(
-            404,
-            detail="Trajectory JSON file not found. Analyze this video again."
+            status_code=404,
+            detail=(
+                "Trajectory JSON file not found. "
+                "Analyze this video again."
+            )
         )
 
     return FileResponse(
@@ -608,7 +670,7 @@ async def list_videos():
 
     if database.db is None:
         raise HTTPException(
-            503,
+            status_code=503,
             detail="MongoDB is not connected."
         )
 
