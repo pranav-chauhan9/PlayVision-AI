@@ -60,7 +60,7 @@ function samplePoints(points, maximum) {
 
 export default function PlayerHeatmap({
   videoId,
-  apiUrl = 'http://127.0.0.1:8000',
+  apiUrl = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000',
   players: suppliedPlayers,
   frameWidth: suppliedWidth,
   frameHeight: suppliedHeight,

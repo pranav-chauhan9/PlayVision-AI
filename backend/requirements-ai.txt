@@ -1,4 +1,6 @@
+
 -r requirements.txt
 ultralytics
 torch
 torchvision
+boto3

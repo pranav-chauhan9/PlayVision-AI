@@ -2,15 +2,39 @@
 import os
 import cv2
 import json
-import numpy as np
 import subprocess
 import imageio_ffmpeg
+import numpy as np
 
 from pathlib import Path
 from typing import Callable
 from collections import defaultdict
+
 from ultralytics import YOLO
 from app.core.config import settings
+
+
+# --------------------------------------------------
+# YOLO MODEL PATH
+# --------------------------------------------------
+
+def get_yolo_model_path() -> Path | None:
+    if not settings.yolo_model_path:
+        return None
+
+    configured_path = Path(settings.yolo_model_path)
+
+    possible_paths = [
+        configured_path,
+        Path(__file__).resolve().parents[2] / configured_path,
+        Path(__file__).resolve().parents[3] / configured_path,
+    ]
+
+    for path in possible_paths:
+        if path.is_file():
+            return path.resolve()
+
+    return None
 
 
 # --------------------------------------------------
@@ -18,58 +42,50 @@ from app.core.config import settings
 # --------------------------------------------------
 
 def inspect_video(path: str) -> dict:
-    """Read basic metadata from an uploaded video."""
-
     cap = cv2.VideoCapture(path)
 
     if not cap.isOpened():
-        raise ValueError(
-            "The uploaded file could not be opened as a video."
-        )
+        raise ValueError("The uploaded file could not be opened.")
 
     try:
         fps = cap.get(cv2.CAP_PROP_FPS) or 0
         frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-
     finally:
         cap.release()
-
-    duration = frames / fps if fps > 0 else None
 
     return {
         "fps": float(fps),
         "frame_count": int(frames),
         "width": width,
         "height": height,
-        "duration_seconds": duration
+        "duration_seconds": frames / fps if fps > 0 else None
     }
 
 
 # --------------------------------------------------
-# YOLO MODEL STATUS
+# MODEL STATUS
 # --------------------------------------------------
 
 def model_status() -> tuple[bool, str]:
-    """Check whether the configured YOLO model can be loaded."""
+    model_path = get_yolo_model_path()
 
-    if not settings.yolo_model_path:
-        return False, "YOLO_MODEL_PATH is not configured."
-
-    if not os.path.isfile(settings.yolo_model_path):
-        return False, "Configured YOLO model file was not found."
+    if model_path is None:
+        return False, (
+            "YOLO model file was not found. "
+            f"Configured path: {settings.yolo_model_path}"
+        )
 
     try:
-        YOLO(settings.yolo_model_path)
+        YOLO(str(model_path))
         return True, "YOLO model loaded successfully."
-
     except Exception as exc:
         return False, f"YOLO could not be loaded: {exc}"
 
 
 # --------------------------------------------------
-# HEATMAP GENERATION
+# HEATMAP
 # --------------------------------------------------
 
 def generate_heatmap(
@@ -77,20 +93,14 @@ def generate_heatmap(
     background: np.ndarray,
     output_path: str
 ) -> None:
-    """Generate a player-density heatmap."""
 
-    Path(output_path).parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
 
     if accumulator.shape != background.shape[:2]:
-        raise ValueError(
-            "Heatmap and background dimensions do not match."
-        )
+        raise ValueError("Heatmap dimensions do not match.")
 
     if not np.any(accumulator):
-
         result = background.copy()
 
         cv2.putText(
@@ -103,9 +113,7 @@ def generate_heatmap(
             2,
             cv2.LINE_AA
         )
-
     else:
-
         normalized = cv2.normalize(
             accumulator,
             None,
@@ -134,35 +142,20 @@ def generate_heatmap(
             0
         )
 
-    success = cv2.imwrite(
-        output_path,
-        result
-    )
-
-    if not success or not os.path.isfile(output_path):
-        raise RuntimeError(
-            "Could not save heatmap image."
-        )
+    if not cv2.imwrite(str(output), result):
+        raise RuntimeError("Could not save heatmap.")
 
 
 # --------------------------------------------------
-# H.264 VIDEO CONVERSION
+# H264 CONVERSION
 # --------------------------------------------------
 
 def convert_to_h264(video_path: str) -> None:
-    """
-    Convert processed video to browser-compatible H.264 MP4.
-
-    Replace the original only after successful conversion
-    and complete decoding verification.
-    """
 
     output_file = Path(video_path)
 
     if not output_file.is_file():
-        raise FileNotFoundError(
-            f"Video for conversion not found: {video_path}"
-        )
+        raise FileNotFoundError(video_path)
 
     h264_file = output_file.with_name(
         output_file.stem + "_h264.mp4"
@@ -171,7 +164,6 @@ def convert_to_h264(video_path: str) -> None:
     ffmpeg_path = imageio_ffmpeg.get_ffmpeg_exe()
 
     try:
-
         subprocess.run(
             [
                 ffmpeg_path,
@@ -192,13 +184,8 @@ def convert_to_h264(video_path: str) -> None:
             stderr=subprocess.PIPE
         )
 
-        if (
-            not h264_file.is_file()
-            or h264_file.stat().st_size == 0
-        ):
-            raise RuntimeError(
-                "H.264 conversion produced an empty file."
-            )
+        if not h264_file.is_file() or h264_file.stat().st_size == 0:
+            raise RuntimeError("H264 conversion produced an empty file.")
 
         verification = subprocess.run(
             [
@@ -214,27 +201,20 @@ def convert_to_h264(video_path: str) -> None:
 
         if verification.returncode != 0:
             raise RuntimeError(
-                "H.264 verification failed: "
-                + verification.stderr
+                "H264 verification failed: " + verification.stderr
             )
 
-        os.replace(
-            h264_file,
-            output_file
-        )
+        os.replace(h264_file, output_file)
 
-        print(
-            f"H.264 conversion successful: {output_file}"
-        )
+        print("H264 conversion completed:", output_file)
 
     finally:
-
         if h264_file.exists():
             h264_file.unlink()
 
 
 # --------------------------------------------------
-# PLAYER TRAJECTORY EXPORT
+# TRAJECTORY EXPORT
 # --------------------------------------------------
 
 def save_player_trajectories(
@@ -244,15 +224,6 @@ def save_player_trajectories(
     width: int,
     height: int
 ) -> tuple[str, int]:
-    """
-    Save per-player frame positions to a JSON file.
-
-    Each position contains:
-    - Frame number
-    - Timestamp
-    - X coordinate
-    - Y coordinate
-    """
 
     trajectory_file = output_file.with_name(
         output_file.stem + "_trajectories.json"
@@ -262,7 +233,7 @@ def save_player_trajectories(
         trajectory_file.name + ".tmp"
     )
 
-    trajectory_data = {
+    data = {
         "fps": float(fps),
         "frame_width": width,
         "frame_height": height,
@@ -271,42 +242,22 @@ def save_player_trajectories(
     }
 
     try:
+        with open(temporary_file, "w", encoding="utf-8") as file:
+            json.dump(data, file, separators=(",", ":"))
 
-        with open(
-            temporary_file,
-            "w",
-            encoding="utf-8"
-        ) as file:
-
-            json.dump(
-                trajectory_data,
-                file,
-                separators=(",", ":")
-            )
-
-        os.replace(
-            temporary_file,
-            trajectory_file
-        )
+        os.replace(temporary_file, trajectory_file)
 
     finally:
-
         if temporary_file.exists():
             temporary_file.unlink()
 
-    trajectory_points_count = sum(
-        len(points)
-        for points in trajectories.values()
-    )
+    count = sum(len(points) for points in trajectories.values())
 
-    return (
-        str(trajectory_file),
-        trajectory_points_count
-    )
+    return str(trajectory_file), count
 
 
 # --------------------------------------------------
-# YOLO DETECTION AND BYTE TRACK TRACKING
+# VIDEO DETECTION
 # --------------------------------------------------
 
 def detect_video(
@@ -315,85 +266,55 @@ def detect_video(
     heatmap_path: str | None = None,
     progress_callback: Callable[[int], None] | None = None
 ) -> dict:
-    """
-    Run YOLO detection with persistent ByteTrack IDs.
 
-    Generates:
-    - Annotated H.264 output video
-    - Player-density heatmap
-    - Player tracking statistics
-    - Per-player movement trajectory JSON
-    """
+    print("========== ANALYSIS STARTED ==========")
+    print("Input:", input_path)
 
-    # Check YOLO model.
-    ready, message = model_status()
+    model_path = get_yolo_model_path()
 
-    if not ready:
-        raise RuntimeError(message)
+    if model_path is None:
+        raise RuntimeError("YOLO model file was not found.")
+
+    print("Loading YOLO model:", model_path)
+
+    # Load the model once for this analysis.
+    model = YOLO(str(model_path))
+
+    print("YOLO model loaded successfully.")
 
     if not os.path.isfile(input_path):
-        raise FileNotFoundError(
-            f"Input video not found: {input_path}"
-        )
+        raise FileNotFoundError(input_path)
 
-    model = YOLO(settings.yolo_model_path)
-
-    # Open input video.
     cap = cv2.VideoCapture(input_path)
 
     if not cap.isOpened():
-        raise ValueError(
-            "Could not open input video."
-        )
+        raise ValueError("Could not open input video.")
 
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
 
     if fps <= 0:
         fps = 25
 
-    total_frames = int(
-        cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-    )
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
 
-    width = int(
-        cap.get(cv2.CAP_PROP_FRAME_WIDTH)
-    )
-
-    height = int(
-        cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
-    )
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
     if width <= 0 or height <= 0:
         cap.release()
+        raise ValueError("Invalid video dimensions.")
 
-        raise ValueError(
-            "Invalid video dimensions."
-        )
-
-    # Prepare output directory.
     output_file = Path(output_path)
-
-    output_file.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    output_file.parent.mkdir(parents=True, exist_ok=True)
 
     if heatmap_path is None:
-
         heatmap_path = str(
-            output_file.with_name(
-                output_file.stem + "_heatmap.png"
-            )
+            output_file.with_name(output_file.stem + "_heatmap.png")
         )
 
     heatmap_file = Path(heatmap_path)
+    heatmap_file.parent.mkdir(parents=True, exist_ok=True)
 
-    heatmap_file.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    # Create temporary OpenCV video.
     writer = cv2.VideoWriter(
         str(output_file),
         cv2.VideoWriter_fourcc(*"mp4v"),
@@ -403,12 +324,8 @@ def detect_video(
 
     if not writer.isOpened():
         cap.release()
+        raise RuntimeError("Could not create output video.")
 
-        raise RuntimeError(
-            "Could not create output video."
-        )
-
-    # Processing counters.
     frame_count = 0
     last_reported_progress = -1
 
@@ -418,13 +335,9 @@ def detect_video(
     player_positions_count = 0
 
     tracked_player_ids = set()
-
     player_detection_counts = defaultdict(int)
-
-    # NEW: Store player positions across frames.
     player_trajectories = defaultdict(list)
 
-    # Heatmap accumulator.
     heatmap_accumulator = np.zeros(
         (height, width),
         dtype=np.float32
@@ -432,8 +345,12 @@ def detect_video(
 
     background = None
 
-    try:
+    print("Video processing started.")
+    print("Total frames:", total_frames)
+    print("Resolution:", width, "x", height)
+    print("FPS:", fps)
 
+    try:
         while True:
 
             success, frame = cap.read()
@@ -444,7 +361,6 @@ def detect_video(
             if background is None:
                 background = frame.copy()
 
-            # YOLO detection with persistent ByteTrack.
             results = model.track(
                 source=frame,
                 persist=True,
@@ -461,10 +377,7 @@ def detect_video(
             if boxes is not None and len(boxes) > 0:
 
                 classes = boxes.cls.cpu().tolist()
-
-                coordinates = (
-                    boxes.xyxy.cpu().tolist()
-                )
+                coordinates = boxes.xyxy.cpu().tolist()
 
                 track_ids = (
                     boxes.id.int().cpu().tolist()
@@ -481,60 +394,28 @@ def detect_video(
                 ):
 
                     class_id = int(class_id)
+                    x1, y1, x2, y2 = map(int, box)
 
-                    x1, y1, x2, y2 = map(
-                        int,
-                        box
-                    )
-
-                    # COCO class 0 = person.
                     if class_id == 0:
 
                         people_detected += 1
 
                         if track_id is not None:
-
                             track_id = int(track_id)
+                            tracked_player_ids.add(track_id)
+                            player_detection_counts[track_id] += 1
 
-                            tracked_player_ids.add(
-                                track_id
-                            )
+                        x = max(0, min(width - 1, int((x1 + x2) / 2)))
+                        y = max(0, min(height - 1, y2))
 
-                            player_detection_counts[
-                                track_id
-                            ] += 1
-
-                        # Estimate player position
-                        # using the bottom-center of the box.
-                        x = int((x1 + x2) / 2)
-                        y = int(y2)
-
-                        x = max(
-                            0,
-                            min(width - 1, x)
-                        )
-
-                        y = max(
-                            0,
-                            min(height - 1, y)
-                        )
-
-                        # NEW: Save trajectory point.
                         if track_id is not None:
-
-                            player_trajectories[
-                                str(track_id)
-                            ].append({
+                            player_trajectories[str(track_id)].append({
                                 "frame": frame_count + 1,
-                                "time_seconds": round(
-                                    frame_count / fps,
-                                    3
-                                ),
+                                "time_seconds": round(frame_count / fps, 3),
                                 "x": x,
                                 "y": y
                             })
 
-                        # Update heatmap.
                         cv2.circle(
                             heatmap_accumulator,
                             (x, y),
@@ -545,7 +426,6 @@ def detect_video(
 
                         player_positions_count += 1
 
-                        # Draw player bounding box.
                         cv2.rectangle(
                             annotated_frame,
                             (x1, y1),
@@ -570,7 +450,6 @@ def detect_video(
                             2
                         )
 
-                    # COCO class 32 = sports ball.
                     elif class_id == 32:
 
                         balls_detected += 1
@@ -593,70 +472,61 @@ def detect_video(
                             2
                         )
 
-            # Write annotated frame.
             writer.write(annotated_frame)
-
             frame_count += 1
 
-            # Report processing progress.
             if progress_callback and total_frames > 0:
 
                 progress = min(
                     99,
-                    int(
-                        (frame_count / total_frames) * 100
-                    )
+                    int(frame_count * 100 / total_frames)
                 )
 
                 if progress != last_reported_progress:
-
                     progress_callback(progress)
-
                     last_reported_progress = progress
 
-    finally:
+            if frame_count % 25 == 0:
+                print(
+                    f"Processed {frame_count}/{total_frames} frames"
+                )
 
+    finally:
         cap.release()
         writer.release()
 
-    # Validate processed frames.
+    print("Frame processing finished:", frame_count)
+
     if frame_count == 0 or background is None:
-        raise RuntimeError(
-            "No video frames were processed."
-        )
+        raise RuntimeError("No video frames were processed.")
 
-    if (
-        not output_file.is_file()
-        or output_file.stat().st_size == 0
-    ):
-        raise RuntimeError(
-            "Processed video was not saved correctly."
-        )
+    if not output_file.is_file() or output_file.stat().st_size == 0:
+        raise RuntimeError("Processed video was not saved.")
 
-    # Generate player heatmap.
+    print("Generating heatmap...")
+
     generate_heatmap(
         heatmap_accumulator,
         background,
         str(heatmap_file)
     )
 
-    # NEW: Save trajectory data.
+    print("Saving player trajectories...")
+
     trajectory_path, trajectory_points_count = (
         save_player_trajectories(
-            output_file=output_file,
-            trajectories=player_trajectories,
-            fps=fps,
-            width=width,
-            height=height
+            output_file,
+            player_trajectories,
+            fps,
+            width,
+            height
         )
     )
 
-    # Convert output to H.264 and verify it.
-    convert_to_h264(
-        str(output_file)
-    )
+    print("Converting output to H264...")
 
-    # Prepare tracking statistics.
+    convert_to_h264(str(output_file))
+
     tracking_counts = {
         str(track_id): int(count)
         for track_id, count in player_detection_counts.items()
@@ -665,7 +535,8 @@ def detect_video(
     if progress_callback:
         progress_callback(100)
 
-    # Return analysis results.
+    print("========== ANALYSIS COMPLETED ==========")
+
     return {
         "frames_processed": frame_count,
         "total_detections": total_detections,

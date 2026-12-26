@@ -19,7 +19,7 @@ import PlayerHeatmap from './PlayerHeatmap'
 
 export default function TrajectoryViewer({
   videoId,
-  apiUrl = 'http://127.0.0.1:8000'
+     apiUrl = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 }) {
   const [data, setData] = useState(null)
   const [selectedPlayer, setSelectedPlayer] = useState('')

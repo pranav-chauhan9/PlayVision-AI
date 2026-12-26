@@ -8,3 +8,5 @@ passlib[bcrypt]
 opencv-python-headless
 numpy
 imageio-ffmpeg
+boto3
+python-dotenv
