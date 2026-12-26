@@ -1,6 +1,7 @@
 
 import uuid
 import asyncio
+import traceback
 
 from pathlib import Path
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from fastapi import (
 )
 
 from fastapi.middleware.cors import CORSMiddleware
+
 from fastapi.responses import (
     FileResponse,
     RedirectResponse,
@@ -43,7 +45,7 @@ from app.services.analysis import (
 
 app = FastAPI(
     title="PlayVision AI API",
-    version="0.8.0",
+    version="0.8.1",
     description=(
         "Sports Video Analytics API with YOLO, "
         "ByteTrack, Heatmaps, Player Trajectories "
@@ -86,6 +88,7 @@ def get_video_extension(filename: str) -> str:
     }
 
     if suffix not in allowed:
+
         raise HTTPException(
             status_code=400,
             detail=(
@@ -115,6 +118,7 @@ def create_storage_path(
 async def create_private_url(
     object_key: str
 ):
+
     """Generate a temporary private B2 download URL."""
 
     try:
@@ -127,7 +131,10 @@ async def create_private_url(
 
     except Exception as exc:
 
-        print(f"B2 URL ERROR: {exc}")
+        print(
+            f"B2 URL ERROR: {exc}",
+            flush=True
+        )
 
         raise HTTPException(
             status_code=502,
@@ -149,9 +156,19 @@ async def startup():
 
     await database.connect_db()
 
+    print(
+        "[STARTUP] PlayVision AI backend started.",
+        flush=True
+    )
+
 
 @app.on_event("shutdown")
 async def shutdown():
+
+    print(
+        "[SHUTDOWN] Closing database connection.",
+        flush=True
+    )
 
     await database.close_db()
 
@@ -201,7 +218,9 @@ async def upload_video(
             detail="MongoDB is not connected."
         )
 
-    original_filename = file.filename or "video.mp4"
+    original_filename = (
+        file.filename or "video.mp4"
+    )
 
     suffix = get_video_extension(
         original_filename
@@ -228,7 +247,7 @@ async def upload_video(
 
     try:
 
-        # Save the incoming upload temporarily.
+        # Save incoming upload temporarily.
         with destination.open("wb") as out:
 
             while True:
@@ -261,13 +280,23 @@ async def upload_video(
                 detail="Uploaded video is empty."
             )
 
-        # Validate video before uploading to B2.
+        print(
+            f"[UPLOAD] Validating video: {video_id}",
+            flush=True
+        )
+
+        # Validate video.
         metadata = await asyncio.to_thread(
             inspect_video,
             str(destination)
         )
 
-        # Upload original video to permanent storage.
+        print(
+            f"[UPLOAD] Video validation successful: {video_id}",
+            flush=True
+        )
+
+        # Upload original video to B2.
         await asyncio.to_thread(
             upload_file_to_b2,
             str(destination),
@@ -275,29 +304,26 @@ async def upload_video(
         )
 
         print(
-            "\n========== B2 VIDEO UPLOAD =========="
-        )
-
-        print("VIDEO ID:", video_id)
-        print("B2 OBJECT:", original_b2_key)
-        print("FILE SIZE:", size)
-
-        print(
-            "=====================================\n"
+            "[UPLOAD] Original video uploaded to B2:",
+            original_b2_key,
+            flush=True
         )
 
         record = {
             "_id": video_id,
+
             "filename": original_filename,
 
-            # Local copy is temporary.
-            "path": str(destination.resolve()),
+            "path": str(
+                destination.resolve()
+            ),
 
-            # Permanent original video.
             "original_b2_key": original_b2_key,
 
             "status": "uploaded",
+
             "analysis_status": "not_started",
+
             "progress": 0,
 
             "upload_date": datetime.now(
@@ -305,6 +331,7 @@ async def upload_video(
             ),
 
             "file_size": size,
+
             "storage_provider": "backblaze_b2",
 
             **metadata
@@ -312,6 +339,11 @@ async def upload_video(
 
         await database.db.videos.insert_one(
             record
+        )
+
+        print(
+            f"[UPLOAD] MongoDB record created: {video_id}",
+            flush=True
         )
 
     except HTTPException:
@@ -329,8 +361,11 @@ async def upload_video(
         )
 
         print(
-            f"VIDEO UPLOAD ERROR: {exc}"
+            f"[UPLOAD ERROR] {exc}",
+            flush=True
         )
+
+        traceback.print_exc()
 
         raise HTTPException(
             status_code=502,
@@ -368,9 +403,15 @@ async def run_detection(
     heatmap_path: str
 ):
 
+    print(
+        f"[ANALYSIS] Background task started: {video_id}",
+        flush=True
+    )
+
     try:
 
-        await database.db.videos.update_one(
+        # Update MongoDB status.
+        update_result = await database.db.videos.update_one(
             {"_id": video_id},
             {
                 "$set": {
@@ -381,6 +422,17 @@ async def run_detection(
                     )
                 }
             }
+        )
+
+        if update_result.matched_count == 0:
+
+            raise RuntimeError(
+                f"Video record not found: {video_id}"
+            )
+
+        print(
+            f"[ANALYSIS] MongoDB status set to processing: {video_id}",
+            flush=True
         )
 
         loop = asyncio.get_running_loop()
@@ -405,7 +457,30 @@ async def run_detection(
 
             future.result()
 
-        # Run YOLO and ByteTrack processing.
+            print(
+                f"[ANALYSIS] Progress {value}%: {video_id}",
+                flush=True
+            )
+
+        # ------------------------------------------
+        # YOLO AND BYTETRACK PROCESSING
+        # ------------------------------------------
+
+        print(
+            f"[ANALYSIS DEBUG] Starting YOLO for video: {video_id}",
+            flush=True
+        )
+
+        print(
+            f"[ANALYSIS DEBUG] Input path: {input_path}",
+            flush=True
+        )
+
+        print(
+            f"[ANALYSIS DEBUG] Output path: {output_path}",
+            flush=True
+        )
+
         result = await asyncio.to_thread(
             detect_video,
             input_path,
@@ -414,25 +489,37 @@ async def run_detection(
             report_progress
         )
 
+        print(
+            f"[ANALYSIS DEBUG] YOLO finished for video: {video_id}",
+            flush=True
+        )
+
         if not isinstance(result, dict):
 
             raise RuntimeError(
                 "Video analysis returned an invalid result."
             )
 
-        # Confirm processed video exists.
+        # ------------------------------------------
+        # VERIFY OUTPUT FILES
+        # ------------------------------------------
+
         if not Path(output_path).is_file():
 
             raise FileNotFoundError(
                 "Processed video was not generated."
             )
 
-        # Confirm heatmap exists.
         if not Path(heatmap_path).is_file():
 
             raise FileNotFoundError(
                 "Heatmap was not generated."
             )
+
+        print(
+            f"[ANALYSIS] Output files verified: {video_id}",
+            flush=True
+        )
 
         # ------------------------------------------
         # UPLOAD PROCESSED VIDEO TO B2
@@ -442,10 +529,20 @@ async def run_detection(
             f"videos/{video_id}/processed/detected.mp4"
         )
 
+        print(
+            f"[B2] Uploading processed video: {video_id}",
+            flush=True
+        )
+
         await asyncio.to_thread(
             upload_file_to_b2,
             output_path,
             output_b2_key
+        )
+
+        print(
+            f"[B2] Processed video uploaded: {video_id}",
+            flush=True
         )
 
         # ------------------------------------------
@@ -456,10 +553,20 @@ async def run_detection(
             f"videos/{video_id}/processed/heatmap.png"
         )
 
+        print(
+            f"[B2] Uploading heatmap: {video_id}",
+            flush=True
+        )
+
         await asyncio.to_thread(
             upload_file_to_b2,
             heatmap_path,
             heatmap_b2_key
+        )
+
+        print(
+            f"[B2] Heatmap uploaded: {video_id}",
+            flush=True
         )
 
         # ------------------------------------------
@@ -484,29 +591,50 @@ async def run_detection(
                     f"videos/{video_id}/processed/trajectories.json"
                 )
 
+                print(
+                    f"[B2] Uploading trajectory JSON: {video_id}",
+                    flush=True
+                )
+
                 await asyncio.to_thread(
                     upload_file_to_b2,
                     str(trajectory_file),
                     trajectory_b2_key
                 )
 
-                # Preserve the existing response field.
-                # Store the permanent B2 object key.
                 result["trajectory_path"] = (
                     trajectory_b2_key
+                )
+
+                print(
+                    f"[B2] Trajectory JSON uploaded: {video_id}",
+                    flush=True
                 )
 
             else:
 
                 print(
-                    "WARNING: Trajectory file was not found:",
-                    trajectory_path
+                    "[WARNING] Trajectory file not found:",
+                    trajectory_path,
+                    flush=True
                 )
 
                 result["trajectory_path"] = None
 
-        # Store permanent B2 object keys.
-        result["output_b2_key"] = output_b2_key
+        else:
+
+            print(
+                f"[WARNING] No trajectory path returned: {video_id}",
+                flush=True
+            )
+
+        # ------------------------------------------
+        # SAVE B2 OBJECT KEYS
+        # ------------------------------------------
+
+        result["output_b2_key"] = (
+            output_b2_key
+        )
 
         result["heatmap_b2_key"] = (
             heatmap_b2_key
@@ -520,11 +648,17 @@ async def run_detection(
         # SAVE COMPLETED ANALYSIS TO MONGODB
         # ------------------------------------------
 
-        await database.db.videos.update_one(
+        print(
+            f"[ANALYSIS] Saving completed result: {video_id}",
+            flush=True
+        )
+
+        completion_result = await database.db.videos.update_one(
             {"_id": video_id},
             {
                 "$set": {
                     "analysis_status": "completed",
+
                     "progress": 100,
 
                     "analysis_completed_at": (
@@ -534,10 +668,12 @@ async def run_detection(
                     "analysis_result": result,
 
                     "output_b2_key": output_b2_key,
+
                     "heatmap_b2_key": heatmap_b2_key,
 
                     # Existing frontend compatibility.
                     "output_path": output_b2_key,
+
                     "heatmap_path": heatmap_b2_key,
 
                     "storage_provider": "backblaze_b2"
@@ -549,30 +685,61 @@ async def run_detection(
             }
         )
 
+        if completion_result.matched_count == 0:
+
+            raise RuntimeError(
+                "Unable to save completed analysis to MongoDB."
+            )
+
         print(
-            "ANALYSIS COMPLETED AND STORED IN B2:",
-            video_id
+            f"[ANALYSIS COMPLETED] Video: {video_id}",
+            flush=True
         )
 
     except Exception as exc:
 
         print(
-            f"ANALYSIS ERROR for {video_id}: {exc}"
+            f"[ANALYSIS DEBUG] Exception type: {type(exc).__name__}",
+            flush=True
         )
 
-        await database.db.videos.update_one(
-            {"_id": video_id},
-            {
-                "$set": {
-                    "analysis_status": "failed",
-                    "analysis_error": str(exc),
+        print(
+            f"[ANALYSIS ERROR] Video {video_id}: {exc}",
+            flush=True
+        )
 
-                    "analysis_completed_at": (
-                        datetime.now(timezone.utc)
-                    )
+        traceback.print_exc()
+
+        try:
+
+            await database.db.videos.update_one(
+                {"_id": video_id},
+                {
+                    "$set": {
+                        "analysis_status": "failed",
+
+                        "analysis_error": str(exc),
+
+                        "analysis_completed_at": (
+                            datetime.now(timezone.utc)
+                        )
+                    }
                 }
-            }
-        )
+            )
+
+            print(
+                f"[ANALYSIS] Failure status saved: {video_id}",
+                flush=True
+            )
+
+        except Exception as db_exc:
+
+            print(
+                f"[ANALYSIS ERROR] Could not save failure status: {db_exc}",
+                flush=True
+            )
+
+            traceback.print_exc()
 
 
 # --------------------------------------------------
@@ -584,6 +751,11 @@ async def start_analysis(
     video_id: str,
     background_tasks: BackgroundTasks
 ):
+
+    print(
+        f"[START REQUEST] Received analysis request: {video_id}",
+        flush=True
+    )
 
     if database.db is None:
 
@@ -598,12 +770,27 @@ async def start_analysis(
 
     if not record:
 
+        print(
+            f"[START ERROR] Video not found: {video_id}",
+            flush=True
+        )
+
         raise HTTPException(
             status_code=404,
             detail="Video not found."
         )
 
-    if record.get("analysis_status") in {
+    current_status = record.get(
+        "analysis_status",
+        "not_started"
+    )
+
+    print(
+        f"[START REQUEST] Current status: {current_status}",
+        flush=True
+    )
+
+    if current_status in {
         "queued",
         "processing"
     }:
@@ -616,6 +803,11 @@ async def start_analysis(
     ready, message = model_status()
 
     if not ready:
+
+        print(
+            f"[START ERROR] YOLO model unavailable: {message}",
+            flush=True
+        )
 
         raise HTTPException(
             status_code=503,
@@ -665,6 +857,11 @@ async def start_analysis(
 
         try:
 
+            print(
+                f"[B2] Recovering original video: {video_id}",
+                flush=True
+            )
+
             await asyncio.to_thread(
                 download_file_from_b2,
                 original_b2_key,
@@ -685,15 +882,18 @@ async def start_analysis(
             )
 
             print(
-                "ORIGINAL VIDEO RECOVERED FROM B2:",
-                video_id
+                f"[B2] Original video recovered: {video_id}",
+                flush=True
             )
 
         except Exception as exc:
 
             print(
-                f"B2 DOWNLOAD ERROR: {exc}"
+                f"[B2 DOWNLOAD ERROR] {exc}",
+                flush=True
             )
+
+            traceback.print_exc()
 
             raise HTTPException(
                 status_code=502,
@@ -702,6 +902,10 @@ async def start_analysis(
                     "from Backblaze."
                 )
             )
+
+    # ------------------------------------------
+    # OUTPUT PATHS
+    # ------------------------------------------
 
     output_path = str(
         Path(settings.upload_dir) /
@@ -713,25 +917,45 @@ async def start_analysis(
         f"{video_id}_heatmap.png"
     )
 
+    # ------------------------------------------
+    # UPDATE STATUS
+    # ------------------------------------------
+
     await database.db.videos.update_one(
         {"_id": video_id},
         {
             "$set": {
                 "analysis_status": "queued",
+
                 "progress": 0,
+
                 "analysis_error": None
             },
 
             "$unset": {
                 "analysis_result": "",
+
                 "output_path": "",
+
                 "heatmap_path": "",
+
                 "output_b2_key": "",
+
                 "heatmap_b2_key": "",
+
                 "analysis_completed_at": ""
             }
         }
     )
+
+    print(
+        f"[START REQUEST] Analysis queued: {video_id}",
+        flush=True
+    )
+
+    # ------------------------------------------
+    # SCHEDULE BACKGROUND TASK
+    # ------------------------------------------
 
     background_tasks.add_task(
         run_detection,
@@ -741,10 +965,18 @@ async def start_analysis(
         heatmap_path
     )
 
+    print(
+        f"[START REQUEST] Background task scheduled: {video_id}",
+        flush=True
+    )
+
     return {
         "video_id": video_id,
+
         "analysis_status": "queued",
+
         "progress": 0,
+
         "message": (
             "YOLO detection, heatmap and "
             "player trajectory generation started."
@@ -871,8 +1103,6 @@ async def get_processed_video(video_id: str):
             output_b2_key
         )
 
-        # Browser follows the redirect directly to B2.
-        # Supports video playback and seeking.
         return RedirectResponse(
             url=url,
             status_code=307
@@ -1000,7 +1230,6 @@ async def get_player_trajectories(video_id: str):
         record.get("analysis_result") or {}
     )
 
-    # Prefer the permanent B2 object key.
     trajectory_b2_key = analysis_result.get(
         "trajectory_b2_key"
     )
@@ -1019,12 +1248,11 @@ async def get_player_trajectories(video_id: str):
             )
 
             print(
-                "TRAJECTORY JSON RETRIEVED FROM B2:",
-                video_id
+                "[B2] Trajectory JSON retrieved:",
+                video_id,
+                flush=True
             )
 
-            # Return JSON through FastAPI.
-            # No browser-to-B2 redirect.
             return Response(
                 content=trajectory_content,
                 media_type="application/json",
@@ -1036,9 +1264,11 @@ async def get_player_trajectories(video_id: str):
         except Exception as exc:
 
             print(
-                "TRAJECTORY B2 DOWNLOAD ERROR:",
-                exc
+                f"[B2 TRAJECTORY ERROR] {exc}",
+                flush=True
             )
+
+            traceback.print_exc()
 
             raise HTTPException(
                 status_code=502,
