@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import {
   Activity, BarChart3, CircleHelp, Clock3, FileVideo, Goal,
@@ -10,10 +10,18 @@ import {
 
 import TrajectoryViewer from './TrajectoryViewer'
 
+// ==========================================
+// API CONFIGURATION
+// ==========================================
+
 const API = (
-  import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.PROD
+    ? 'https://playvision-ai-backend.onrender.com'
+    : 'http://127.0.0.1:8000')
 ).replace(/\/$/, '')
 
+const REQUEST_TIMEOUT = 20000
 const MAX_FILE_SIZE = 500 * 1024 * 1024
 const ALLOWED_EXTENSIONS = ['mp4', 'avi', 'mov', 'mkv']
 
@@ -49,6 +57,19 @@ function getDetectionCount(value) {
   return Number.isFinite(count) ? count : 0
 }
 
+function getErrorMessage(error, fallback) {
+  return (
+    error?.response?.data?.detail ||
+    error?.response?.data?.message ||
+    error?.message ||
+    fallback
+  )
+}
+
+// ==========================================
+// MAIN APPLICATION
+// ==========================================
+
 export default function App() {
   const [file, setFile] = useState(null)
   const [uploading, setUploading] = useState(false)
@@ -59,10 +80,11 @@ export default function App() {
   const [videos, setVideos] = useState([])
   const [searchQuery, setSearchQuery] = useState('')
 
-  const [health, setHealth] = useState('Checking')
-  const [model, setModel] = useState('Checking model')
+  const [health, setHealth] = useState('Checking backend...')
+  const [model, setModel] = useState('Checking model...')
   const [modelReady, setModelReady] = useState(false)
   const [apiOnline, setApiOnline] = useState(false)
+  const [checkingBackend, setCheckingBackend] = useState(false)
 
   const [activePage, setActivePage] = useState('Overview')
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -70,6 +92,9 @@ export default function App() {
 
   const [selectedVideo, setSelectedVideo] = useState(null)
   const [selectedTrackingVideo, setSelectedTrackingVideo] = useState(null)
+
+  // Prevent overlapping refresh requests.
+  const refreshInProgress = useRef(false)
 
   // ==========================================
   // FILTERED DATA
@@ -135,56 +160,86 @@ export default function App() {
   // ==========================================
 
   const refresh = useCallback(async () => {
+    if (refreshInProgress.current) return
+
+    refreshInProgress.current = true
+    setCheckingBackend(true)
+
     try {
       const results = await Promise.allSettled([
-        axios.get(`${API}/api/health`),
-        axios.get(`${API}/api/model/status`),
-        axios.get(`${API}/api/videos`)
+        axios.get(`${API}/api/health`, {
+          timeout: REQUEST_TIMEOUT
+        }),
+        axios.get(`${API}/api/model/status`, {
+          timeout: REQUEST_TIMEOUT
+        }),
+        axios.get(`${API}/api/videos`, {
+          timeout: REQUEST_TIMEOUT
+        })
       ])
 
       const [healthResult, modelResult, videosResult] = results
 
+      // BACKEND HEALTH
       if (healthResult.status === 'fulfilled') {
         const healthData = healthResult.value.data
 
-        setApiOnline(true)
+        if (healthData?.status === 'ok') {
+          setApiOnline(true)
 
-        setHealth(
-          healthData.database_connected
-            ? 'Database connected'
-            : 'API online · database offline'
-        )
+          setHealth(
+            healthData.database_connected === true
+              ? 'Database connected'
+              : 'API online · database offline'
+          )
+        } else {
+          setApiOnline(false)
+          setHealth('Backend returned an unexpected response')
+        }
       } else {
+        console.error(
+          'Backend health check failed:',
+          healthResult.reason
+        )
+
         setApiOnline(false)
         setHealth('Backend offline')
       }
 
+      // YOLO MODEL STATUS
       if (modelResult.status === 'fulfilled') {
         const modelData = modelResult.value.data
 
         setModel(
-          modelData.message || 'YOLO model status received'
+          modelData?.message || 'YOLO model status received'
         )
 
-        setModelReady(modelData.configured === true)
+        setModelReady(modelData?.configured === true)
       } else {
+        console.error(
+          'YOLO model check failed:',
+          modelResult.reason
+        )
+
         setModel('Unable to check YOLO model status')
         setModelReady(false)
       }
 
+      // VIDEO LIST
       if (videosResult.status === 'fulfilled') {
         const videoData = videosResult.value.data
 
-        setVideos(
-          Array.isArray(videoData) ? videoData : []
-        )
+        if (Array.isArray(videoData)) {
+          setVideos(videoData)
+        } else {
+          console.error('Videos API returned an invalid response:', videoData)
+        }
       } else {
         console.error(
           'Could not load videos:',
           videosResult.reason
         )
       }
-
     } catch (error) {
       console.error('Backend refresh error:', error)
 
@@ -192,6 +247,9 @@ export default function App() {
       setHealth('Backend offline')
       setModel('Unable to check YOLO model status')
       setModelReady(false)
+    } finally {
+      refreshInProgress.current = false
+      setCheckingBackend(false)
     }
   }, [])
 
@@ -199,7 +257,7 @@ export default function App() {
     refresh()
   }, [refresh])
 
-  // Automatically refresh while analysis is running
+  // Refresh while analysis is running.
   useEffect(() => {
     const processing = videos.some(video =>
       ['queued', 'processing'].includes(video.analysis_status)
@@ -294,13 +352,16 @@ export default function App() {
     try {
       const response = await axios.post(
         `${API}/api/videos/upload`,
-        body
+        body,
+        {
+          timeout: 0
+        }
       )
 
-      const metadata = response.data.metadata || {}
+      const metadata = response.data?.metadata || {}
 
       setMessage(
-        `Uploaded successfully: ${response.data.filename} · ` +
+        `Uploaded successfully: ${response.data?.filename || file.name} · ` +
         `${metadata.width || '?'} × ${metadata.height || '?'}`
       )
 
@@ -310,18 +371,14 @@ export default function App() {
       if (input) input.value = ''
 
       await refresh()
-
     } catch (error) {
       console.error('Upload error:', error)
 
       setMessage(
-        error.response?.data?.detail ||
-        error.message ||
-        'Upload failed. Check the backend.'
+        getErrorMessage(error, 'Upload failed. Check the backend.')
       )
 
       setMessageError(true)
-
     } finally {
       setUploading(false)
     }
@@ -340,25 +397,24 @@ export default function App() {
 
     try {
       const response = await axios.post(
-        `${API}/api/analysis/${encodeURIComponent(videoId)}/start`
+        `${API}/api/analysis/${encodeURIComponent(videoId)}/start`,
+        {},
+        { timeout: REQUEST_TIMEOUT }
       )
 
       setMessage(
-        response.data.message || 'Analysis started.'
+        response.data?.message || 'Analysis started.'
       )
 
       await refresh()
-
     } catch (error) {
       console.error('Analysis start error:', error)
 
       setMessage(
-        error.response?.data?.detail ||
-        'Could not start analysis.'
+        getErrorMessage(error, 'Could not start analysis.')
       )
 
       setMessageError(true)
-
     } finally {
       setStartingId(null)
     }
@@ -399,7 +455,6 @@ export default function App() {
             <h3>Upload match footage</h3>
             <p>Add a sports video for AI-powered object detection.</p>
           </div>
-
           <span className="step">01 / INPUT</span>
         </div>
 
@@ -471,7 +526,6 @@ export default function App() {
         <div className="empty">
           <div><FileVideo size={25} /></div>
           <b>No videos found</b>
-
           <span>
             {searchQuery
               ? 'Try another filename.'
@@ -588,7 +642,6 @@ export default function App() {
         <div className="empty">
           <div><BarChart3 size={25} /></div>
           <b>No analysis results found</b>
-
           <span>
             {searchQuery
               ? 'Try another filename.'
@@ -613,11 +666,8 @@ export default function App() {
               <div className="result-header">
                 <div>
                   <b>{video.filename}</b>
-                  <small>
-                    {result.frames_processed || 0} frames processed
-                  </small>
+                  <small>{result.frames_processed || 0} frames processed</small>
                 </div>
-
                 <span className="completed-badge">✓ Completed</span>
               </div>
 
@@ -706,9 +756,13 @@ export default function App() {
             <p>Your sports analytics workspace at a glance.</p>
           </div>
 
-          <button className="outline" onClick={refresh}>
+          <button
+            className="outline"
+            onClick={refresh}
+            disabled={checkingBackend}
+          >
             <RefreshCw size={15} />
-            Refresh data
+            {checkingBackend ? 'Refreshing...' : 'Refresh data'}
           </button>
         </div>
 
@@ -781,7 +835,6 @@ export default function App() {
                 <h3>Analysis pipeline</h3>
                 <p>Current implementation status.</p>
               </div>
-
               <span className="step">AI ENGINE</span>
             </div>
 
@@ -915,8 +968,13 @@ export default function App() {
               <p>Processed video summaries.</p>
             </div>
 
-            <button className="outline" onClick={refresh}>
-              <RefreshCw size={14} /> Refresh
+            <button
+              className="outline"
+              onClick={refresh}
+              disabled={checkingBackend}
+            >
+              <RefreshCw size={14} />
+              Refresh
             </button>
           </div>
 
@@ -998,7 +1056,11 @@ export default function App() {
                   <p>Select a match to explore its tracked players.</p>
                 </div>
 
-                <button className="outline" onClick={refresh}>
+                <button
+                  className="outline"
+                  onClick={refresh}
+                  disabled={checkingBackend}
+                >
                   <RefreshCw size={14} />
                   Refresh
                 </button>
@@ -1132,7 +1194,6 @@ export default function App() {
                   {selectedMatch.analysis_result?.tracking_algorithm || 'ByteTrack'}
                 </div>
 
-                {/* Trajectory viewer */}
                 <TrajectoryViewer
                   videoId={getVideoId(selectedMatch)}
                   apiUrl={API}
@@ -1171,9 +1232,7 @@ export default function App() {
                               </span>
                             </td>
 
-                            <td>
-                              {detections.toLocaleString()}
-                            </td>
+                            <td>{detections.toLocaleString()}</td>
 
                             <td>
                               <div className="progress-wrapper">
@@ -1244,7 +1303,11 @@ export default function App() {
               </p>
             </div>
 
-            <button className="outline" onClick={refresh}>
+            <button
+              className="outline"
+              onClick={refresh}
+              disabled={checkingBackend}
+            >
               <RefreshCw size={14} />
               Refresh
             </button>
@@ -1383,7 +1446,11 @@ export default function App() {
               </p>
             </div>
 
-            <button className="outline" onClick={refresh}>
+            <button
+              className="outline"
+              onClick={refresh}
+              disabled={checkingBackend}
+            >
               <RefreshCw size={14} /> Refresh
             </button>
           </div>
@@ -1412,7 +1479,6 @@ export default function App() {
               <h3>System status</h3>
               <p>Live connection diagnostics.</p>
             </div>
-
             <ShieldCheck size={19} />
           </div>
 
@@ -1424,8 +1490,12 @@ export default function App() {
 
           <StatusRow
             label="Database"
-            value={health}
-            good={health === 'Database connected'}
+            value={
+              apiOnline
+                ? health
+                : 'Cannot verify database while API is offline'
+            }
+            good={apiOnline && health === 'Database connected'}
           />
 
           <StatusRow
@@ -1440,8 +1510,19 @@ export default function App() {
             good={modelReady}
           />
 
-          <button className="outline" onClick={refresh}>
-            <RefreshCw size={15} /> Check system again
+          <StatusRow
+            label="API address"
+            value={API}
+            good={apiOnline}
+          />
+
+          <button
+            className="outline"
+            onClick={refresh}
+            disabled={checkingBackend}
+          >
+            <RefreshCw size={15} />
+            {checkingBackend ? 'Checking...' : 'Check system again'}
           </button>
         </div>
 
@@ -1461,31 +1542,22 @@ export default function App() {
     switch (activePage) {
       case 'Overview':
         return OverviewPage()
-
       case 'Upload Match':
         return UploadPage()
-
       case 'Match Analysis':
         return AnalysisPage()
-
       case 'Player Tracking':
         return PlayerPage()
-
       case 'Heatmaps':
         return HeatmapPage()
-
       case 'Team Formation':
         return FormationPage()
-
       case 'Ball Tracking':
         return BallPage()
-
       case 'Match History':
         return HistoryPage()
-
       case 'Settings':
         return SettingsPage()
-
       default:
         return OverviewPage()
     }
@@ -1553,7 +1625,7 @@ export default function App() {
             <div className="avatar">PV</div>
             <span>
               <b>Analyst Workspace</b>
-              <small>Local development</small>
+              <small>PlayVision AI</small>
             </span>
           </div>
         </div>
@@ -1598,7 +1670,10 @@ export default function App() {
             </div>
 
             <span className={`status-dot ${apiOnline ? '' : 'offline'}`} />
-            <span className="status-text">{health}</span>
+            <span className="status-text">
+              {checkingBackend && !apiOnline ? 'Connecting...' : health}
+            </span>
+
             <div className="avatar">PV</div>
           </div>
         </header>
@@ -1618,7 +1693,6 @@ export default function App() {
             <span>
               PLAYVISION AI <i>·</i> SPORTS INTELLIGENCE PLATFORM
             </span>
-
             <span>Built for the love of the game.</span>
           </footer>
         </div>
