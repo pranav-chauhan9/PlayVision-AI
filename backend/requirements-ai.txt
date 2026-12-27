@@ -1,6 +1,6 @@
 
 -r requirements.txt
-ultralytics-opencv-headless
+ultralytics
 torch
 torchvision
 boto3
