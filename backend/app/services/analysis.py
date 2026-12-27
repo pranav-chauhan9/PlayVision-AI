@@ -2,9 +2,11 @@
 import os
 import cv2
 import json
+import gc
 import subprocess
 import imageio_ffmpeg
 import numpy as np
+import threading
 
 from pathlib import Path
 from typing import Callable
@@ -15,8 +17,13 @@ from app.core.config import settings
 
 
 # --------------------------------------------------
-# YOLO MODEL PATH
+# YOLO MODEL CACHE
 # --------------------------------------------------
+
+_MODEL = None
+_MODEL_PATH = None
+_MODEL_LOCK = threading.Lock()
+
 
 def get_yolo_model_path() -> Path | None:
     if not settings.yolo_model_path:
@@ -37,6 +44,67 @@ def get_yolo_model_path() -> Path | None:
     return None
 
 
+def get_yolo_model():
+    """
+    Load YOLO once and reuse it for subsequent analyses.
+    The analysis queue in main.py ensures only one video
+    uses the model at a time.
+    """
+    global _MODEL, _MODEL_PATH
+
+    model_path = get_yolo_model_path()
+
+    if model_path is None:
+        raise RuntimeError(
+            "YOLO model file was not found. "
+            f"Configured path: {settings.yolo_model_path}"
+        )
+
+    with _MODEL_LOCK:
+        if _MODEL is not None and _MODEL_PATH == model_path:
+            return _MODEL
+
+        print(
+            "[YOLO] Loading model:",
+            str(model_path),
+            flush=True
+        )
+
+        _MODEL = YOLO(str(model_path))
+        _MODEL_PATH = model_path
+
+        print(
+            "[YOLO] Model loaded and cached successfully.",
+            flush=True
+        )
+
+        return _MODEL
+
+
+def reset_tracker(model) -> None:
+    """
+    Reset tracker state between videos so IDs from an
+    earlier video do not leak into the next video.
+    """
+    try:
+        predictor = getattr(model, "predictor", None)
+
+        trackers = getattr(predictor, "trackers", None)
+
+        if trackers:
+            for tracker in trackers:
+                if hasattr(tracker, "reset"):
+                    tracker.reset()
+
+        print("[YOLO] Tracker state reset.", flush=True)
+
+    except Exception as exc:
+        print(
+            f"[YOLO WARNING] Could not reset tracker: {exc}",
+            flush=True
+        )
+
+
 # --------------------------------------------------
 # VIDEO METADATA
 # --------------------------------------------------
@@ -45,13 +113,22 @@ def inspect_video(path: str) -> dict:
     cap = cv2.VideoCapture(path)
 
     if not cap.isOpened():
-        raise ValueError("The uploaded file could not be opened.")
+        raise ValueError(
+            "The uploaded file could not be opened."
+        )
 
     try:
         fps = cap.get(cv2.CAP_PROP_FPS) or 0
         frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+
+        width = int(
+            cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0
+        )
+
+        height = int(
+            cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0
+        )
+
     finally:
         cap.release()
 
@@ -60,7 +137,9 @@ def inspect_video(path: str) -> dict:
         "frame_count": int(frames),
         "width": width,
         "height": height,
-        "duration_seconds": frames / fps if fps > 0 else None
+        "duration_seconds": (
+            frames / fps if fps > 0 else None
+        )
     }
 
 
@@ -69,19 +148,18 @@ def inspect_video(path: str) -> dict:
 # --------------------------------------------------
 
 def model_status() -> tuple[bool, str]:
-    model_path = get_yolo_model_path()
-
-    if model_path is None:
-        return False, (
-            "YOLO model file was not found. "
-            f"Configured path: {settings.yolo_model_path}"
-        )
-
     try:
-        YOLO(str(model_path))
+        model = get_yolo_model()
+
+        if model is None:
+            return False, "YOLO model could not be loaded."
+
         return True, "YOLO model loaded successfully."
+
     except Exception as exc:
-        return False, f"YOLO could not be loaded: {exc}"
+        return False, (
+            f"YOLO could not be loaded: {exc}"
+        )
 
 
 # --------------------------------------------------
@@ -95,12 +173,18 @@ def generate_heatmap(
 ) -> None:
 
     output = Path(output_path)
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
 
     if accumulator.shape != background.shape[:2]:
-        raise ValueError("Heatmap dimensions do not match.")
+        raise ValueError(
+            "Heatmap dimensions do not match."
+        )
 
     if not np.any(accumulator):
+
         result = background.copy()
 
         cv2.putText(
@@ -113,7 +197,9 @@ def generate_heatmap(
             2,
             cv2.LINE_AA
         )
+
     else:
+
         normalized = cv2.normalize(
             accumulator,
             None,
@@ -143,7 +229,9 @@ def generate_heatmap(
         )
 
     if not cv2.imwrite(str(output), result):
-        raise RuntimeError("Could not save heatmap.")
+        raise RuntimeError(
+            "Could not save heatmap."
+        )
 
 
 # --------------------------------------------------
@@ -164,6 +252,7 @@ def convert_to_h264(video_path: str) -> None:
     ffmpeg_path = imageio_ffmpeg.get_ffmpeg_exe()
 
     try:
+
         subprocess.run(
             [
                 ffmpeg_path,
@@ -172,8 +261,8 @@ def convert_to_h264(video_path: str) -> None:
                 "-map", "0:v:0",
                 "-an",
                 "-c:v", "libx264",
-                "-preset", "fast",
-                "-crf", "23",
+                "-preset", "ultrafast",
+                "-crf", "25",
                 "-pix_fmt", "yuv420p",
                 "-movflags", "+faststart",
                 "-f", "mp4",
@@ -181,11 +270,17 @@ def convert_to_h264(video_path: str) -> None:
             ],
             check=True,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE
+            stderr=subprocess.PIPE,
+            timeout=1800
         )
 
-        if not h264_file.is_file() or h264_file.stat().st_size == 0:
-            raise RuntimeError("H264 conversion produced an empty file.")
+        if (
+            not h264_file.is_file()
+            or h264_file.stat().st_size == 0
+        ):
+            raise RuntimeError(
+                "H264 conversion produced an empty file."
+            )
 
         verification = subprocess.run(
             [
@@ -196,19 +291,26 @@ def convert_to_h264(video_path: str) -> None:
                 "-"
             ],
             capture_output=True,
-            text=True
+            text=True,
+            timeout=300
         )
 
         if verification.returncode != 0:
             raise RuntimeError(
-                "H264 verification failed: " + verification.stderr
+                "H264 verification failed: "
+                + verification.stderr
             )
 
         os.replace(h264_file, output_file)
 
-        print("H264 conversion completed:", output_file)
+        print(
+            "[H264] Conversion completed:",
+            str(output_file),
+            flush=True
+        )
 
     finally:
+
         if h264_file.exists():
             h264_file.unlink()
 
@@ -242,16 +344,33 @@ def save_player_trajectories(
     }
 
     try:
-        with open(temporary_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, separators=(",", ":"))
 
-        os.replace(temporary_file, trajectory_file)
+        with open(
+            temporary_file,
+            "w",
+            encoding="utf-8"
+        ) as file:
+
+            json.dump(
+                data,
+                file,
+                separators=(",", ":")
+            )
+
+        os.replace(
+            temporary_file,
+            trajectory_file
+        )
 
     finally:
+
         if temporary_file.exists():
             temporary_file.unlink()
 
-    count = sum(len(points) for points in trajectories.values())
+    count = sum(
+        len(points)
+        for points in trajectories.values()
+    )
 
     return str(trajectory_file), count
 
@@ -266,39 +385,37 @@ def detect_video(
     heatmap_path: str | None = None,
     progress_callback: Callable[[int], None] | None = None
 ) -> dict:
+    """
+    Process a video one frame at a time.
 
-    print("========== ANALYSIS STARTED ==========")
-    print("Input:", input_path)
-
-    model_path = get_yolo_model_path()
-
-    if model_path is None:
-        raise RuntimeError("YOLO model file was not found.")
-
-    print("Loading YOLO model:", model_path)
-
-    # Load the model once for this analysis.
-    model = YOLO(str(model_path))
-
-    print("YOLO model loaded successfully.")
+    Memory-conscious choices:
+    - YOLO inference uses imgsz=416 on CPU.
+    - The original-resolution frame is used for output, while OpenCV's
+      inference preprocessing handles resizing internally.
+    - Heatmap data/background are capped at 1280px on the longest side.
+    - Frames and YOLO result objects are released after each iteration.
+    - Garbage collection runs periodically rather than on every frame.
+    """
+    print("========== ANALYSIS STARTED ==========", flush=True)
+    print("[ANALYSIS] Input:", input_path, flush=True)
 
     if not os.path.isfile(input_path):
         raise FileNotFoundError(input_path)
 
-    cap = cv2.VideoCapture(input_path)
+    model = get_yolo_model()
+    reset_tracker(model)
 
+    cap = cv2.VideoCapture(input_path)
     if not cap.isOpened():
         raise ValueError("Could not open input video.")
 
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
-
     if fps <= 0:
         fps = 25
 
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
 
     if width <= 0 or height <= 0:
         cap.release()
@@ -326,9 +443,19 @@ def detect_video(
         cap.release()
         raise RuntimeError("Could not create output video.")
 
+    # Keep heatmap memory bounded for 4K and other high-resolution videos.
+    heatmap_scale = min(1.0, 1280.0 / max(width, height))
+    heatmap_width = max(1, int(width * heatmap_scale))
+    heatmap_height = max(1, int(height * heatmap_scale))
+
+    heatmap_accumulator = np.zeros(
+        (heatmap_height, heatmap_width),
+        dtype=np.uint16
+    )
+    background = None
+
     frame_count = 0
     last_reported_progress = -1
-
     total_detections = 0
     people_detected = 0
     balls_detected = 0
@@ -338,66 +465,74 @@ def detect_video(
     player_detection_counts = defaultdict(int)
     player_trajectories = defaultdict(list)
 
-    heatmap_accumulator = np.zeros(
-        (height, width),
-        dtype=np.float32
+    print("[ANALYSIS] Video processing started.", flush=True)
+    print("[ANALYSIS] Total frames:", total_frames, flush=True)
+    print("[ANALYSIS] Resolution:", width, "x", height, flush=True)
+    print("[ANALYSIS] FPS:", fps, flush=True)
+    print(
+        f"[ANALYSIS] Heatmap resolution: {heatmap_width} x {heatmap_height}",
+        flush=True
     )
-
-    background = None
-
-    print("Video processing started.")
-    print("Total frames:", total_frames)
-    print("Resolution:", width, "x", height)
-    print("FPS:", fps)
+    print("[ANALYSIS] YOLO inference size: 416", flush=True)
 
     try:
         while True:
-
             success, frame = cap.read()
-
             if not success:
                 break
 
+            # Store a reduced background only once.
             if background is None:
-                background = frame.copy()
+                if heatmap_scale < 1.0:
+                    background = cv2.resize(
+                        frame,
+                        (heatmap_width, heatmap_height),
+                        interpolation=cv2.INTER_AREA
+                    )
+                else:
+                    background = frame.copy()
 
+            # Draw directly on the decoded frame; avoid another full-size copy.
             results = model.track(
                 source=frame,
                 persist=True,
                 tracker="bytetrack.yaml",
                 conf=0.25,
+                imgsz=416,
+                device="cpu",
+                classes=[0, 32],
+                max_det=100,
                 verbose=False
             )
 
             result = results[0]
             boxes = result.boxes
 
-            annotated_frame = frame.copy()
-
             if boxes is not None and len(boxes) > 0:
+                classes = boxes.cls.detach().cpu().numpy().astype(int)
+                coordinates = boxes.xyxy.detach().cpu().numpy()
 
-                classes = boxes.cls.cpu().tolist()
-                coordinates = boxes.xyxy.cpu().tolist()
-
-                track_ids = (
-                    boxes.id.int().cpu().tolist()
-                    if boxes.id is not None
-                    else [None] * len(classes)
-                )
+                if boxes.id is not None:
+                    track_ids = (
+                        boxes.id.detach().cpu().numpy().astype(int).tolist()
+                    )
+                else:
+                    track_ids = [None] * len(classes)
 
                 total_detections += len(classes)
 
                 for class_id, box, track_id in zip(
-                    classes,
-                    coordinates,
-                    track_ids
+                    classes, coordinates, track_ids
                 ):
+                    x1, y1, x2, y2 = map(int, box.tolist())
 
-                    class_id = int(class_id)
-                    x1, y1, x2, y2 = map(int, box)
+                    # Clip drawing coordinates to the source frame.
+                    x1 = max(0, min(width - 1, x1))
+                    x2 = max(0, min(width - 1, x2))
+                    y1 = max(0, min(height - 1, y1))
+                    y2 = max(0, min(height - 1, y2))
 
                     if class_id == 0:
-
                         people_detected += 1
 
                         if track_id is not None:
@@ -416,32 +551,36 @@ def detect_video(
                                 "y": y
                             })
 
+                        # Convert source coordinates to reduced heatmap space.
+                        hx = min(
+                            heatmap_width - 1,
+                            max(0, int(x * heatmap_scale))
+                        )
+                        hy = min(
+                            heatmap_height - 1,
+                            max(0, int(y * heatmap_scale))
+                        )
+                        heatmap_radius = max(
+                            2, int(15 * heatmap_scale)
+                        )
                         cv2.circle(
                             heatmap_accumulator,
-                            (x, y),
-                            15,
-                            1.0,
+                            (hx, hy),
+                            heatmap_radius,
+                            1,
                             -1
                         )
-
                         player_positions_count += 1
 
                         cv2.rectangle(
-                            annotated_frame,
-                            (x1, y1),
-                            (x2, y2),
-                            (0, 255, 0),
-                            2
+                            frame, (x1, y1), (x2, y2), (0, 255, 0), 2
                         )
-
                         label = (
                             f"Player ID: {track_id}"
-                            if track_id is not None
-                            else "Player"
+                            if track_id is not None else "Player"
                         )
-
                         cv2.putText(
-                            annotated_frame,
+                            frame,
                             label,
                             (x1, max(20, y1 - 10)),
                             cv2.FONT_HERSHEY_SIMPLEX,
@@ -451,19 +590,12 @@ def detect_video(
                         )
 
                     elif class_id == 32:
-
                         balls_detected += 1
-
                         cv2.rectangle(
-                            annotated_frame,
-                            (x1, y1),
-                            (x2, y2),
-                            (0, 165, 255),
-                            2
+                            frame, (x1, y1), (x2, y2), (0, 165, 255), 2
                         )
-
                         cv2.putText(
-                            annotated_frame,
+                            frame,
                             "Sports Ball",
                             (x1, max(20, y1 - 10)),
                             cv2.FONT_HERSHEY_SIMPLEX,
@@ -472,30 +604,44 @@ def detect_video(
                             2
                         )
 
-            writer.write(annotated_frame)
+            writer.write(frame)
             frame_count += 1
 
             if progress_callback and total_frames > 0:
-
                 progress = min(
                     99,
-                    int(frame_count * 100 / total_frames)
+                    max(1, int(frame_count * 100 / total_frames))
                 )
-
                 if progress != last_reported_progress:
                     progress_callback(progress)
                     last_reported_progress = progress
 
+            if frame_count == 1:
+                print("[ANALYSIS] First frame processed.", flush=True)
+
             if frame_count % 25 == 0:
                 print(
-                    f"Processed {frame_count}/{total_frames} frames"
+                    f"[ANALYSIS] Processed {frame_count}/{total_frames} frames",
+                    flush=True
                 )
+                gc.collect()
+
+            # Explicitly release per-frame inference objects and frame memory.
+            del boxes
+            del result
+            del results
+            del frame
 
     finally:
         cap.release()
         writer.release()
+        gc.collect()
 
-    print("Frame processing finished:", frame_count)
+    print(
+        "[ANALYSIS] Frame processing finished:",
+        frame_count,
+        flush=True
+    )
 
     if frame_count == 0 or background is None:
         raise RuntimeError("No video frames were processed.")
@@ -503,28 +649,23 @@ def detect_video(
     if not output_file.is_file() or output_file.stat().st_size == 0:
         raise RuntimeError("Processed video was not saved.")
 
-    print("Generating heatmap...")
-
+    print("[ANALYSIS] Generating heatmap...", flush=True)
     generate_heatmap(
         heatmap_accumulator,
         background,
         str(heatmap_file)
     )
 
-    print("Saving player trajectories...")
-
-    trajectory_path, trajectory_points_count = (
-        save_player_trajectories(
-            output_file,
-            player_trajectories,
-            fps,
-            width,
-            height
-        )
+    print("[ANALYSIS] Saving player trajectories...", flush=True)
+    trajectory_path, trajectory_points_count = save_player_trajectories(
+        output_file,
+        player_trajectories,
+        fps,
+        width,
+        height
     )
 
-    print("Converting output to H264...")
-
+    print("[ANALYSIS] Converting output to H264...", flush=True)
     convert_to_h264(str(output_file))
 
     tracking_counts = {
@@ -535,9 +676,9 @@ def detect_video(
     if progress_callback:
         progress_callback(100)
 
-    print("========== ANALYSIS COMPLETED ==========")
+    print("========== ANALYSIS COMPLETED ==========", flush=True)
 
-    return {
+    result_data = {
         "frames_processed": frame_count,
         "total_detections": total_detections,
         "people_detections": people_detected,
@@ -551,3 +692,9 @@ def detect_video(
         "heatmap_path": str(heatmap_file),
         "output_path": str(output_file)
     }
+
+    del heatmap_accumulator
+    del background
+    gc.collect()
+
+    return result_data
