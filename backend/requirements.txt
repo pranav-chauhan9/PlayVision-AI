@@ -10,3 +10,4 @@ numpy
 imageio-ffmpeg
 boto3
 python-dotenv
+ultralytics
