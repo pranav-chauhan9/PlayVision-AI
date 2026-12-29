@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import {
@@ -24,6 +23,17 @@ const API = (
 const REQUEST_TIMEOUT = 20000
 const MAX_FILE_SIZE = 500 * 1024 * 1024
 const ALLOWED_EXTENSIONS = ['mp4', 'avi', 'mov', 'mkv']
+
+// Video statuses that should not appear in the dashboard.
+const HIDDEN_VIDEO_STATUSES = [
+  'queued',
+  'processing',
+  'pending',
+  'running',
+  'in_progress',
+  'in-progress',
+  'started'
+]
 
 const nav = [
   ['Overview', LayoutDashboard],
@@ -62,6 +72,21 @@ function getErrorMessage(error, fallback) {
   )
 }
 
+// Check whether a video is still being processed.
+function isVideoProcessing(video) {
+  const statuses = [
+    video?.analysis_status,
+    video?.processing_status,
+    video?.status
+  ]
+
+  return statuses.some(status =>
+    HIDDEN_VIDEO_STATUSES.includes(
+      String(status || '').trim().toLowerCase()
+    )
+  )
+}
+
 // ==========================================
 // MAIN APPLICATION
 // ==========================================
@@ -95,17 +120,29 @@ export default function App() {
   // FILTERED DATA
   // ==========================================
 
+  // IMPORTANT:
+  // Processing videos remain in the original videos state.
+  // They are only hidden from the website interface.
+  // Backend processing is not stopped or deleted.
+
   const filteredVideos = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
 
-    return videos.filter(video =>
-      (video.filename || '').toLowerCase().includes(query)
-    )
+    return videos.filter(video => {
+      const processing = isVideoProcessing(video)
+
+      const matchesSearch = (video.filename || '')
+        .toLowerCase()
+        .includes(query)
+
+      return !processing && matchesSearch
+    })
   }, [videos, searchQuery])
 
   const filteredCompleted = useMemo(
     () => filteredVideos.filter(
-      video => video.analysis_status === 'completed'
+      video =>
+        String(video.analysis_status || '').toLowerCase() === 'completed'
     ),
     [filteredVideos]
   )
@@ -238,12 +275,18 @@ export default function App() {
     refresh()
   }, [refresh])
 
-  // Background analysis continues.
-  // Refresh video data without displaying processing indicators.
+  // ==========================================
+  // BACKGROUND PROCESSING REFRESH
+  // ==========================================
+
+  // Keep checking the backend while analysis is running.
+  // Processing videos are hidden only from the frontend UI.
 
   useEffect(() => {
     const analysisRunning = videos.some(video =>
-      ['queued', 'processing'].includes(video.analysis_status)
+      HIDDEN_VIDEO_STATUSES.includes(
+        String(video.analysis_status || '').trim().toLowerCase()
+      )
     )
 
     if (!analysisRunning) return
@@ -498,11 +541,13 @@ export default function App() {
   }
 
   // ==========================================
-  // VIDEO TABLE - NO PROCESSING COLUMN
+  // VIDEO TABLE
   // ==========================================
 
   function VideoTable({ items }) {
     if (!items.length) {
+      const hasProcessingVideos = videos.some(isVideoProcessing)
+
       return (
         <div className="empty">
           <div><FileVideo size={25} /></div>
@@ -510,7 +555,9 @@ export default function App() {
           <span>
             {searchQuery
               ? 'Try another filename.'
-              : 'Upload a match video to get started.'}
+              : hasProcessingVideos
+                ? 'Videos being processed are hidden. Completed videos will appear here automatically.'
+                : 'Upload a match video to get started.'}
           </span>
         </div>
       )
@@ -555,7 +602,6 @@ export default function App() {
 
                   <td>
                     <div className="action-buttons">
-
                       {(status === 'not_started' || status === 'failed') && (
                         <button
                           className="primary"
@@ -586,7 +632,6 @@ export default function App() {
                           Heatmap
                         </button>
                       )}
-
                     </div>
                   </td>
                 </tr>
@@ -736,8 +781,8 @@ export default function App() {
           <Stat
             icon={FileVideo}
             label="MATCH VIDEOS"
-            value={videos.length.toString().padStart(2, '0')}
-            note="Uploaded to workspace"
+            value={filteredVideos.length.toString().padStart(2, '0')}
+            note="Uploaded videos excluding processing"
           />
 
           <Stat
@@ -840,7 +885,7 @@ export default function App() {
           <div className="panel-title">
             <div>
               <h3>Recent match uploads</h3>
-              <p>Latest videos from your workspace.</p>
+              <p>Latest completed or waiting-to-analyze videos.</p>
             </div>
 
             <button
@@ -923,7 +968,7 @@ export default function App() {
             icon={BarChart3}
             label="TOTAL VIDEOS"
             value={filteredVideos.length.toString()}
-            note="Matching uploaded videos"
+            note="Matching uploaded videos excluding processing"
           />
         </section>
 
@@ -1119,9 +1164,9 @@ export default function App() {
               </button>
             </div>
 
-            {!selectedMatch ? (
+            {!selectedMatch || isVideoProcessing(selectedMatch) ? (
               <div className="empty">
-                <b>Selected video not found</b>
+                <b>Selected video is not available</b>
                 <span>Refresh the video list or select another match.</span>
               </div>
             ) : totalPlayers === 0 ? (
@@ -1398,15 +1443,15 @@ export default function App() {
       <>
         <PageHeading
           title="Match History"
-          subtitle="Browse all videos uploaded to your workspace."
+          subtitle="Browse available videos uploaded to your workspace."
         />
 
         <div className="panel matches">
           <div className="panel-title">
             <div>
-              <h3>All match videos</h3>
+              <h3>Available match videos</h3>
               <p>
-                Showing {filteredVideos.length} of {videos.length} videos.
+                Showing {filteredVideos.length} available videos.
               </p>
             </div>
 
