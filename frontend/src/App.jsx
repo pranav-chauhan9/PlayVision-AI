@@ -36,13 +36,9 @@ const nav = [
   ['Match History', Clock3]
 ]
 
-const VIDEO_STATUS = {
-  not_started: 'Not started',
-  queued: 'Queued',
-  processing: 'Processing',
-  completed: 'Completed',
-  failed: 'Failed'
-}
+// ==========================================
+// HELPER FUNCTIONS
+// ==========================================
 
 function getVideoId(video) {
   return video?.id || video?._id || ''
@@ -93,7 +89,6 @@ export default function App() {
   const [selectedVideo, setSelectedVideo] = useState(null)
   const [selectedTrackingVideo, setSelectedTrackingVideo] = useState(null)
 
-  // Prevent overlapping refresh requests.
   const refreshInProgress = useRef(false)
 
   // ==========================================
@@ -180,7 +175,6 @@ export default function App() {
 
       const [healthResult, modelResult, videosResult] = results
 
-      // BACKEND HEALTH
       if (healthResult.status === 'fulfilled') {
         const healthData = healthResult.value.data
 
@@ -197,16 +191,11 @@ export default function App() {
           setHealth('Backend returned an unexpected response')
         }
       } else {
-        console.error(
-          'Backend health check failed:',
-          healthResult.reason
-        )
-
+        console.error('Backend health check failed:', healthResult.reason)
         setApiOnline(false)
         setHealth('Backend offline')
       }
 
-      // YOLO MODEL STATUS
       if (modelResult.status === 'fulfilled') {
         const modelData = modelResult.value.data
 
@@ -216,29 +205,21 @@ export default function App() {
 
         setModelReady(modelData?.configured === true)
       } else {
-        console.error(
-          'YOLO model check failed:',
-          modelResult.reason
-        )
-
+        console.error('YOLO model check failed:', modelResult.reason)
         setModel('Unable to check YOLO model status')
         setModelReady(false)
       }
 
-      // VIDEO LIST
       if (videosResult.status === 'fulfilled') {
         const videoData = videosResult.value.data
 
         if (Array.isArray(videoData)) {
           setVideos(videoData)
         } else {
-          console.error('Videos API returned an invalid response:', videoData)
+          console.error('Invalid videos API response:', videoData)
         }
       } else {
-        console.error(
-          'Could not load videos:',
-          videosResult.reason
-        )
+        console.error('Could not load videos:', videosResult.reason)
       }
     } catch (error) {
       console.error('Backend refresh error:', error)
@@ -257,13 +238,15 @@ export default function App() {
     refresh()
   }, [refresh])
 
-  // Refresh while analysis is running.
+  // Background analysis continues.
+  // Refresh video data without displaying processing indicators.
+
   useEffect(() => {
-    const processing = videos.some(video =>
+    const analysisRunning = videos.some(video =>
       ['queued', 'processing'].includes(video.analysis_status)
     )
 
-    if (!processing) return
+    if (!analysisRunning) return
 
     const timer = setInterval(() => {
       refresh()
@@ -353,9 +336,7 @@ export default function App() {
       const response = await axios.post(
         `${API}/api/videos/upload`,
         body,
-        {
-          timeout: 0
-        }
+        { timeout: 0 }
       )
 
       const metadata = response.data?.metadata || {}
@@ -403,7 +384,7 @@ export default function App() {
       )
 
       setMessage(
-        response.data?.message || 'Analysis started.'
+        response.data?.message || 'Analysis started successfully.'
       )
 
       await refresh()
@@ -517,7 +498,7 @@ export default function App() {
   }
 
   // ==========================================
-  // VIDEO TABLE
+  // VIDEO TABLE - NO PROCESSING COLUMN
   // ==========================================
 
   function VideoTable({ items }) {
@@ -542,7 +523,6 @@ export default function App() {
             <tr>
               <th>VIDEO</th>
               <th>UPLOAD</th>
-              <th>ANALYSIS</th>
               <th>DETECTIONS</th>
               <th>ACTIONS</th>
             </tr>
@@ -567,14 +547,6 @@ export default function App() {
                     </span>
                   </td>
 
-                  <td className="analysis-cell">
-                    <AnalysisStatus status={status} />
-                    <ProgressBar
-                      value={video.progress}
-                      status={status}
-                    />
-                  </td>
-
                   <td>
                     {result.total_detections != null
                       ? `${result.total_detections} total`
@@ -583,6 +555,7 @@ export default function App() {
 
                   <td>
                     <div className="action-buttons">
+
                       {(status === 'not_started' || status === 'failed') && (
                         <button
                           className="primary"
@@ -590,16 +563,8 @@ export default function App() {
                           onClick={() => startAnalysis(videoId)}
                         >
                           <Play size={14} />
-                          {startingId === videoId
-                            ? 'Starting...'
-                            : 'Analyze'}
+                          {startingId === videoId ? 'Starting...' : 'Analyze'}
                         </button>
-                      )}
-
-                      {(status === 'queued' || status === 'processing') && (
-                        <span className="processing-label">
-                          Analysis running...
-                        </span>
                       )}
 
                       {status === 'completed' && (
@@ -621,6 +586,7 @@ export default function App() {
                           Heatmap
                         </button>
                       )}
+
                     </div>
                   </td>
                 </tr>
@@ -874,7 +840,7 @@ export default function App() {
           <div className="panel-title">
             <div>
               <h3>Recent match uploads</h3>
-              <p>Latest matching videos from your workspace.</p>
+              <p>Latest videos from your workspace.</p>
             </div>
 
             <button
@@ -1298,9 +1264,7 @@ export default function App() {
           <div className="panel-title">
             <div>
               <h3>Heatmap gallery</h3>
-              <p>
-                Player-position visualizations generated by video analysis.
-              </p>
+              <p>Player-position visualizations generated by video analysis.</p>
             </div>
 
             <button
@@ -1451,7 +1415,8 @@ export default function App() {
               onClick={refresh}
               disabled={checkingBackend}
             >
-              <RefreshCw size={14} /> Refresh
+              <RefreshCw size={14} />
+              Refresh
             </button>
           </div>
 
@@ -1670,6 +1635,7 @@ export default function App() {
             </div>
 
             <span className={`status-dot ${apiOnline ? '' : 'offline'}`} />
+
             <span className="status-text">
               {checkingBackend && !apiOnline ? 'Connecting...' : health}
             </span>
@@ -1804,58 +1770,6 @@ function VideoPlayer({ videoId, api, onClose }) {
 // ==========================================
 // REUSABLE COMPONENTS
 // ==========================================
-
-function AnalysisStatus({ status }) {
-  return (
-    <div className={`analysis-status ${status || 'not_started'}`}>
-      {status === 'processing' && (
-        <span className="processing-spinner" />
-      )}
-
-      {status === 'queued' && <Clock3 size={14} />}
-
-      {status === 'completed' && (
-        <span className="status-check">✓</span>
-      )}
-
-      {status === 'failed' && <AlertCircle size={14} />}
-
-      {status === 'not_started' && (
-        <span className="status-pending" />
-      )}
-
-      <span>
-        {VIDEO_STATUS[status] || status || 'Not started'}
-      </span>
-    </div>
-  )
-}
-
-function ProgressBar({ value, status }) {
-  const progress = status === 'completed'
-    ? 100
-    : Math.max(0, Math.min(100, Number(value) || 0))
-
-  return (
-    <div className="progress-wrapper">
-      <div
-        className="progress-track"
-        role="progressbar"
-        aria-valuenow={progress}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label="Video analysis progress"
-      >
-        <div
-          className={`progress-fill ${status || ''}`}
-          style={{ width: `${progress}%` }}
-        />
-      </div>
-
-      <span className="progress-value">{progress}%</span>
-    </div>
-  )
-}
 
 function Stat({ icon: Icon, label, value, note }) {
   return (
