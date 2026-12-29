@@ -1,4 +1,3 @@
-
 import os
 import cv2
 import json
@@ -230,48 +229,100 @@ def generate_heatmap(
 # ==================================================
 
 def convert_to_h264(video_path: str) -> None:
-
     output_file = Path(video_path)
 
+    print("[H264] Starting conversion...", flush=True)
+    print(f"[H264] Input file: {output_file}", flush=True)
+
     if not output_file.is_file():
-        raise FileNotFoundError(video_path)
+        raise FileNotFoundError(
+            f"H264 input file not found: {video_path}"
+        )
+
+    input_size = output_file.stat().st_size
+    print(
+        f"[H264] Input size: {input_size / (1024 * 1024):.2f} MB",
+        flush=True
+    )
 
     h264_file = output_file.with_name(
         output_file.stem + "_h264.mp4"
     )
 
     ffmpeg_path = imageio_ffmpeg.get_ffmpeg_exe()
+    print(f"[H264] FFmpeg executable: {ffmpeg_path}", flush=True)
 
     try:
+        command = [
+            ffmpeg_path,
+            "-y",
+            "-i", str(output_file),
+            "-map", "0:v:0",
+            "-an",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "25",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            "-f", "mp4",
+            str(h264_file)
+        ]
 
-        subprocess.run(
-            [
-                ffmpeg_path,
-                "-y",
-                "-i", str(output_file),
-                "-map", "0:v:0",
-                "-an",
-                "-c:v", "libx264",
-                "-preset", "ultrafast",
-                "-crf", "25",
-                "-pix_fmt", "yuv420p",
-                "-movflags", "+faststart",
-                "-f", "mp4",
-                str(h264_file)
-            ],
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=1800
+        print("[H264] FFmpeg process started.", flush=True)
+
+        try:
+            subprocess.run(
+                command,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=1800
+            )
+            print(
+                "[H264] FFmpeg conversion process finished.",
+                flush=True
+            )
+
+        except subprocess.TimeoutExpired as exc:
+            print(
+                "[H264 ERROR] FFmpeg conversion timed out after 1800 seconds.",
+                flush=True
+            )
+            raise RuntimeError(
+                "H264 conversion timed out."
+            ) from exc
+
+        except subprocess.CalledProcessError as exc:
+            print(
+                "[H264 ERROR] FFmpeg conversion failed.",
+                flush=True
+            )
+            print(
+                (exc.stderr or "")[-6000:],
+                flush=True
+            )
+            raise RuntimeError(
+                "FFmpeg conversion failed."
+            ) from exc
+
+        if not h264_file.is_file():
+            raise RuntimeError(
+                "H264 output file was not created."
+            )
+
+        h264_size = h264_file.stat().st_size
+        print(
+            f"[H264] Converted file size: {h264_size / (1024 * 1024):.2f} MB",
+            flush=True
         )
 
-        if (
-            not h264_file.is_file()
-            or h264_file.stat().st_size == 0
-        ):
+        if h264_size == 0:
             raise RuntimeError(
                 "H264 conversion produced an empty file."
             )
+
+        print("[H264] Starting output verification...", flush=True)
 
         verification = subprocess.run(
             [
@@ -287,25 +338,30 @@ def convert_to_h264(video_path: str) -> None:
         )
 
         if verification.returncode != 0:
+            error_output = verification.stderr or "No FFmpeg error output."
             raise RuntimeError(
-                "H264 verification failed: "
-                + verification.stderr
+                "H264 verification failed: " + error_output[-6000:]
             )
+
+        print("[H264] Output verification successful.", flush=True)
 
         os.replace(h264_file, output_file)
 
         print(
-            "[H264] Conversion completed:",
-            str(output_file),
+            f"[H264] Conversion completed successfully: {output_file}",
             flush=True
         )
 
-    finally:
+    except Exception as exc:
+        print(
+            f"[H264 ERROR] {type(exc).__name__}: {exc}",
+            flush=True
+        )
+        raise
 
+    finally:
         if h264_file.exists():
             h264_file.unlink()
-
-
 # ==================================================
 # TRAJECTORY EXPORT
 # ==================================================
